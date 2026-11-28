@@ -40,6 +40,7 @@
 #define MAX_MOD    (448u * 1024u)	/* largest module tried (RAM decides) */
 #define MAX_SID    (0x7e + 65536u)
 #define MAX_MID    (256u * 1024u)
+#define FLASH_MOD_MIN (300u * 1024u)	/* modules bigger than this play from flash */
 #define FTP_OFF_MS (10u * 60000u)	/* FTP mode: no key and no FTP activity this long */
 
 /* what the shared code expects from a platform */
@@ -81,6 +82,7 @@ static int tone_mode;			/* 0 off, else the key that started it */
 enum { S_LIST, S_PLAY };
 static int screen = S_LIST;
 static uint8_t *file_data;		/* the file playing (heap) */
+static int mod_in_flash;		/* the module playing is in flash */
 static int play_type;			/* T_MOD, T_SID or T_MID */
 uint32_t last_key_ms;		/* for the idle switch-off */
 static char font_note[64];		/* which SoundFont MIDI uses */
@@ -337,7 +339,8 @@ static void draw_play_mod(void)
 	modplay_info(&mi);
 	txt_fit(8, y, FONT_TITLEL, mi.title[0] ? mi.title : ent[playing].name, SCREEN_W - 16, BLACK);
 	y += 22;
-	snprintf(s, sizeof(s), "MOD, %d channels   %s", mi.channels, ent[playing].name);
+	snprintf(s, sizeof(s), "MOD, %d channels%s   %s", mi.channels, mod_in_flash ? ", from flash" : "",
+		 ent[playing].name);
 	txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
 	y += 34;
 	time_line(y, mi.played_ms, mi.length_ms, 1);
@@ -763,6 +766,8 @@ static audio_source_t play_source(void)
 static const uint8_t *font_data;
 static uint32_t font_len;
 
+static const char *copy_what = "the SoundFont";
+
 static int font_progress(uint32_t done, uint32_t total)
 {
 	static uint32_t last;
@@ -773,7 +778,7 @@ static int font_progress(uint32_t done, uint32_t total)
 			stop = 1;
 	if (t - last >= 300 || done == total) {
 		last = t;
-		snprintf(status, sizeof(status), "Copying the SoundFont into flash (once)... %lu%%  (Esc stops)",
+		snprintf(status, sizeof(status), "Copying %s into flash... %lu%%  (Esc stops)", copy_what,
 			 (unsigned long)((uint64_t)done * 100 / (total ? total : 1)));
 		draw();
 	}
@@ -824,6 +829,7 @@ static const uint8_t *midi_font(uint32_t *len)
 		date = (uint32_t)fi.fdate << 16 | fi.ftime;
 		p = sfflash_find(name, (uint32_t)fi.fsize, date, &l);
 		if (!p) {
+			copy_what = "the SoundFont";
 			p = sfflash_copy(path, name, (uint32_t)fi.fsize, date, font_progress, &l);
 			drain_keys();
 			status[0] = 0;
@@ -841,17 +847,41 @@ static const uint8_t *midi_font(uint32_t *len)
 	return font_data;
 }
 
+/* a big module in the flash's module area: there already, or copied */
+static const uint8_t *mod_flash(const char *path, const entry_t *e, uint32_t *len)
+{
+	static FILINFO fi;
+	const uint8_t *p;
+	uint32_t date;
+	if (f_stat(path, &fi) != FR_OK)
+		return NULL;
+	date = (uint32_t)fi.fdate << 16 | fi.ftime;
+	p = flashslot_find(FLASH_MODULE, path, (uint32_t)fi.fsize, date, len);
+	if (!p) {
+		static char what[80];
+		snprintf(what, sizeof(what), "%s", e->name);
+		copy_what = what;
+		p = flashslot_copy(FLASH_MODULE, path, path, (uint32_t)fi.fsize, date, font_progress, len);
+		drain_keys();
+	}
+	return p;
+}
+
 /* load and play entry i (a .MOD or .SID); 0 ok */
 static int play_entry(int i)
 {
 	entry_t *e = &ent[i];
 	static char path[300];
 	uint32_t size, max = e->type == T_SID ? MAX_SID : e->type == T_MID ? MAX_MID : MAX_MOD;
+	uint32_t fmax = flashslot_max(FLASH_MODULE);
 	int r;
 
 	stop_all();
+	mod_in_flash = 0;
 	if (e->type == T_DIR)
 		return -1;
+	if (e->type == T_MOD && fmax > max)
+		max = fmax;	/* big ones play from flash */
 	if (e->size > max) {
 		snprintf(status, sizeof(status), "%s: too big (%lu KB, %lu KB at most)", e->name,
 			 (unsigned long)(e->size / 1024), (unsigned long)(max / 1024));
@@ -860,6 +890,25 @@ static int play_entry(int i)
 	snprintf(status, sizeof(status), "Loading %s...", e->name);
 	draw();
 	snprintf(path, sizeof(path), "%s/%s", dir, e->name);
+	if (e->type == T_MOD && (e->size > FLASH_MOD_MIN || e->size > MAX_MOD) && fmax >= e->size) {
+		/* a big module: from spare flash (the last one is kept there) */
+		const uint8_t *fp = mod_flash(path, e, &size);
+		if (!fp) {
+			snprintf(status, sizeof(status), "%s: could not put it in flash", e->name);
+			return -1;
+		}
+		r = modplay_open((uint8_t *)fp, size, audio_rate());
+		if (r < 0) {
+			snprintf(status, sizeof(status), "%s: not a MOD file it can play", e->name);
+			return -1;
+		}
+		mod_in_flash = 1;
+		play_type = T_MOD;
+		playing = i;
+		status[0] = 0;
+		audio_set_source(modplay_render, NULL);
+		return 0;
+	}
 	r = store_read_alloc(path, max, &file_data, &size);
 	if (r == ZW_ENOMEM) {	/* give the heap's free space back together, and try once more */
 		malloc_trim(0);

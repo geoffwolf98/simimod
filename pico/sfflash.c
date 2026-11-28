@@ -1,5 +1,5 @@
 /*
- * simimod - a SoundFont from the card in spare flash (see sfflash.h)
+ * simimod - files from the card in spare flash (see sfflash.h)
  *
  * The flash the program sees is mapped by QMI address window 0: all 4 MB
  * from 0 when flashed by BOOTSEL, or under pelrun's UF2 Loader its app
@@ -18,9 +18,10 @@
 #include "md5.h"
 #include "sfflash.h"
 
-#define AREA_START (2u * 1024 * 1024)		/* physical */
-#define AREA_END   (PICO_FLASH_SIZE_BYTES - 112u * 1024)
-#define HDR_LEN    FLASH_SECTOR_SIZE		/* the header's sector; the font follows */
+#define FONT_START (2u * 1024 * 1024)		/* physical */
+#define FONT_END   (PICO_FLASH_SIZE_BYTES - 112u * 1024)
+#define BLOCK      (64u * 1024)			/* erase in blocks where it can */
+#define HDR_LEN    FLASH_SECTOR_SIZE		/* the header's sector; the file follows */
 #define CHUNK      (32u * 1024)
 
 typedef struct {
@@ -32,58 +33,78 @@ typedef struct {
 
 extern char __flash_binary_end;
 
+typedef struct {
+	uint32_t start, end;	/* physical */
+	const uint8_t *xip;	/* start through XIP */
+	int verified;		/* the MD5 has been checked this session */
+	int ok;
+} slot_t;
+
 static uint32_t base;		/* physical offset of XIP address 0 */
-static const uint8_t *area;	/* the area through XIP */
-static uint32_t area_len;
-static int verified;		/* the MD5 has been checked this session */
+static int set_up;
+static slot_t slots[2];
 
 static int setup(void)
 {
-	uint32_t a = qmi_hw->atrans[0], vis;
-	if (area)
+	uint32_t a = qmi_hw->atrans[0], vis, fw_end;
+	int i;
+	if (set_up)
 		return 0;
+	set_up = 1;
 	base = ((a & QMI_ATRANS0_BASE_BITS) >> QMI_ATRANS0_BASE_LSB) * FLASH_SECTOR_SIZE;
 	vis = ((a & QMI_ATRANS0_SIZE_BITS) >> QMI_ATRANS0_SIZE_LSB) * FLASH_SECTOR_SIZE;
-	if (!vis || base >= AREA_START || base + vis < AREA_END)
+	if (!vis || base >= FONT_START || base + vis < FONT_END)
 		return -1;
-	if ((uintptr_t)&__flash_binary_end > XIP_BASE + (AREA_START - base))
-		return -1;	/* the firmware reaches the area */
-	area = (const uint8_t *)(XIP_BASE + (AREA_START - base));
-	area_len = AREA_END - AREA_START;
+	/* where simimod's firmware ends, physically, rounded up to a block */
+	fw_end = base + (uint32_t)((uintptr_t)&__flash_binary_end - XIP_BASE);
+	fw_end = (fw_end + BLOCK - 1) & ~(BLOCK - 1);
+	slots[FLASH_FONT].start = FONT_START;
+	slots[FLASH_FONT].end = FONT_END;
+	slots[FLASH_MODULE].start = fw_end;
+	slots[FLASH_MODULE].end = FONT_START;
+	for (i = 0; i < 2; ++i) {
+		slot_t *s = &slots[i];
+		s->ok = s->start >= fw_end && s->start >= base && s->end > s->start + HDR_LEN + BLOCK;
+		s->xip = (const uint8_t *)(XIP_BASE + (s->start - base));
+	}
 	return 0;
 }
 
-uint32_t sfflash_max(void)
+uint32_t flashslot_max(int slot)
 {
-	return setup() ? 0 : area_len - HDR_LEN;
+	if (setup() || slot < 0 || slot > 1 || !slots[slot].ok)
+		return 0;
+	return slots[slot].end - slots[slot].start - HDR_LEN;
 }
 
-static int check_md5(const hdr_t *h)
+static int check_md5(const slot_t *s, const hdr_t *h)
 {
 	md5_t m;
 	uint8_t d[16];
 	md5_init(&m);
-	md5_add(&m, area + HDR_LEN, h->len);
+	md5_add(&m, s->xip + HDR_LEN, h->len);
 	md5_done(&m, d);
 	return memcmp(d, h->md5, 16) ? -1 : 0;
 }
 
-const uint8_t *sfflash_find(const char *name, uint32_t size, uint32_t date, uint32_t *len)
+const uint8_t *flashslot_find(int slot, const char *name, uint32_t size, uint32_t date, uint32_t *len)
 {
 	const hdr_t *h;
-	if (setup())
+	slot_t *s;
+	if (!flashslot_max(slot))
 		return NULL;
-	h = (const hdr_t *)area;
+	s = &slots[slot];
+	h = (const hdr_t *)s->xip;
 	if (memcmp(h->magic, "SMSF0001", 8) || h->size != size || h->date != date || h->len != size ||
-	    h->len > area_len - HDR_LEN || strncmp(h->name, name, sizeof(h->name)))
+	    h->len > flashslot_max(slot) || strncmp(h->name, name, sizeof(h->name)))
 		return NULL;
-	if (!verified) {
-		if (check_md5(h))
+	if (!s->verified) {
+		if (check_md5(s, h))
 			return NULL;
-		verified = 1;
+		s->verified = 1;
 	}
 	*len = h->len;
-	return area + HDR_LEN;
+	return s->xip + HDR_LEN;
 }
 
 /* ---- writing ---- */
@@ -108,18 +129,20 @@ static int run(uint32_t off, uint32_t len, const uint8_t *data)
 	return flash_safe_execute(do_job, &j, 1000) == PICO_OK ? 0 : -1;
 }
 
-const uint8_t *sfflash_copy(const char *path, const char *name, uint32_t size, uint32_t date,
-			    int (*prog)(uint32_t done, uint32_t total), uint32_t *len)
+const uint8_t *flashslot_copy(int slot, const char *path, const char *name, uint32_t size, uint32_t date,
+			      int (*prog)(uint32_t done, uint32_t total), uint32_t *len)
 {
 	static FIL f;		/* static: keep the stack free */
 	uint8_t *buf;
 	hdr_t *h;
 	md5_t m;
-	uint32_t done = 0;
+	uint32_t done = 0, e, need;
 	UINT got;
+	slot_t *s;
 
-	if (setup() || size > area_len - HDR_LEN)
+	if (!flashslot_max(slot) || size > flashslot_max(slot))
 		return NULL;
+	s = &slots[slot];
 	buf = malloc(CHUNK);
 	if (!buf)
 		return NULL;
@@ -127,10 +150,22 @@ const uint8_t *sfflash_copy(const char *path, const char *name, uint32_t size, u
 		free(buf);
 		return NULL;
 	}
-	verified = 0;
-	/* the header first: until the copy is whole there is no valid one */
-	if (run(AREA_START, HDR_LEN, NULL))
-		goto fail;
+	s->verified = 0;
+	/* erase all of it first, in blocks (fast) where it can: the header
+	 * goes too, so until the copy is whole there is no valid one */
+	need = (HDR_LEN + size + FLASH_SECTOR_SIZE - 1) & ~(FLASH_SECTOR_SIZE - 1);
+	for (e = 0; e < need;) {
+		uint32_t at = s->start + e, n = need - e;
+		if (!(at & (BLOCK - 1)) && n >= BLOCK)
+			n = n / BLOCK * BLOCK > 4 * BLOCK ? 4 * BLOCK : n / BLOCK * BLOCK;
+		else
+			n = FLASH_SECTOR_SIZE;
+		if (run(at, n, NULL))
+			goto fail;
+		e += n;
+		if (prog && prog(e / 8, size + need / 8))	/* erasing counts as an eighth */
+			goto fail;
+	}
 	md5_init(&m);
 	while (done < size) {
 		uint32_t n = size - done < CHUNK ? size - done : CHUNK, pn;
@@ -140,14 +175,12 @@ const uint8_t *sfflash_copy(const char *path, const char *name, uint32_t size, u
 		pn = (n + FLASH_PAGE_SIZE - 1) & ~(FLASH_PAGE_SIZE - 1);
 		if (pn > n)
 			memset(buf + n, 0xff, pn - n);
-		/* erase whole sectors, then program pages */
-		if (run(AREA_START + HDR_LEN + done, (pn + FLASH_SECTOR_SIZE - 1) & ~(FLASH_SECTOR_SIZE - 1), NULL) ||
-		    run(AREA_START + HDR_LEN + done, pn, buf))
+		if (run(s->start + HDR_LEN + done, pn, buf))
 			goto fail;
-		if (memcmp(area + HDR_LEN + done, buf, n))
+		if (memcmp(s->xip + HDR_LEN + done, buf, n))
 			goto fail;	/* did not take */
 		done += n;
-		if (prog && prog(done, size))
+		if (prog && prog(need / 8 + done, size + need / 8))
 			goto fail;
 	}
 	f_close(&f);
@@ -161,12 +194,12 @@ const uint8_t *sfflash_copy(const char *path, const char *name, uint32_t size, u
 	md5_done(&m, h->md5);
 	memset(h->name, 0, sizeof(h->name));
 	strncpy(h->name, name, sizeof(h->name) - 1);
-	if (run(AREA_START, FLASH_PAGE_SIZE, buf)) {
+	if (run(s->start, FLASH_PAGE_SIZE, buf)) {
 		free(buf);
 		return NULL;
 	}
 	free(buf);
-	return sfflash_find(name, size, date, len);
+	return flashslot_find(slot, name, size, date, len);
 fail:
 	f_close(&f);
 	free(buf);

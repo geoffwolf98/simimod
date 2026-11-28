@@ -661,7 +661,7 @@ void edit_run(const char *p)
 	if (p) {
 		snprintf(path, sizeof(path), "%s", p);
 		if (store_read_alloc(path, 448u * 1024u, &file, &flen) != ZW_OK) {
-			strcpy(status, "Cannot open it to edit (too big for memory?)");
+			strcpy(status, "Cannot edit it: too big for memory (it plays from flash)");
 			return;
 		}
 	}

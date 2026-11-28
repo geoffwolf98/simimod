@@ -5,10 +5,15 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.7.2 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
+Version 0.8.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## Changes
 
+* 0.8.0: modules bigger than 300 KB (up to about 1.2 MB) play from
+  spare flash instead of RAM: copied in the first time (with a
+  progress bar; Esc stops), and the last one is kept there, so playing
+  it again starts at once. The flash copier now has two areas: the
+  SoundFont at the top, a big module below it.
 * 0.7.2: the `SIMIMOD` folder is made on the card if it is not there.
   FTP mode switches off after 10 minutes with no key and no FTP
   activity (commands or data; a client only connected no longer keeps
@@ -157,10 +162,17 @@ SID tunes: PSID files play; RSID files (which expect a whole C64 with
 its interrupts) often do not. The High Voltage SID Collection
 (hvsc.c64.org) has some 60,000 tunes.
 
-Modules bigger than about 430 KB (the start screen shows the figure) do not fit in RAM yet (the PicoCalc's
-8 MB PSRAM may be used for them later). Free test modules: the `songs`
-folder of github.com/martincameron/micromod (Strange.mod and
-TestModFive.mod fit).
+Modules bigger than 300 KB play from the PicoCalc's spare flash rather
+than RAM: the first time, simimod copies the module in (a few seconds a
+MB, with a progress bar; Esc stops it), and the last big module stays
+there, so it starts at once next time. Up to about 1.2 MB fits (the
+area is from the end of simimod's firmware to 2 MB). Loading
+PicoWikiGuide from the loader writes over that area; simimod notices
+(an MD5 check) and copies the module again. Big modules play but
+cannot be edited (the editor needs the module in RAM; up to about 430
+KB, the start screen shows the figure).
+
+Free test modules: the `songs` folder of github.com/martincameron/micromod.
 
 The bottom lines show the sample rate, volume, how much of core 1 the
 sound takes, and "clicks": buffers that were not ready in time (should
@@ -269,7 +281,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.7.2.uf2
+    cp build-pico/simimod.uf2 simimod-0.8.0.uf2
 
 PC test (any Linux with gcc):
 
@@ -313,7 +325,7 @@ PC test (any Linux with gcc):
 ## Next
 
 1. Editor: loading samples from other modules or WAV files, more
-   than 4 channels for new modules, undo. Big modules in PSRAM, pattern view, play a whole folder, screen off while
+   than 4 channels for new modules, undo. pattern view, play a whole folder, screen off while
    playing, battery switch-off.
 
 ## Credits

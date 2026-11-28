@@ -1,27 +1,39 @@
 /*
- * simimod - a SoundFont from the card, kept in spare flash so it plays
- * from memory (XIP) without using RAM.
+ * simimod - files from the card kept in spare flash, so they play from
+ * memory (XIP) without using RAM.  Two areas:
  *
- * The area is from 2 MB to 112 KB before the end of the 4 MB chip: above
- * simimod and PicoWikiGuide (whose own data is the last 112 KB).  A header
- * at its start records which file it holds and an MD5 of it, checked once
- * a session, so another app that wrote over the area is noticed and the
- * font copied again.
+ *   FLASH_FONT:   the SoundFont, from 2 MB to 112 KB before the end of the
+ *                 4 MB chip: above simimod and PicoWikiGuide (whose own
+ *                 data is the last 112 KB).
+ *   FLASH_MODULE: a big module, from the end of simimod's firmware to
+ *                 2 MB.  Loading PicoWikiGuide (bigger) writes over it;
+ *                 that is noticed and the module copied again.
+ *
+ * Each area starts with a header saying which file it holds and its MD5,
+ * checked once a session, so an area written over by another app is
+ * noticed.
  * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_SFFLASH_H
 #define SM_SFFLASH_H
 #include <stdint.h>
 
-uint32_t sfflash_max(void);	/* largest font that fits, 0 if no area */
+enum { FLASH_FONT, FLASH_MODULE };
 
-/* the font in flash if it is this file (and its MD5 checks): its data
+uint32_t flashslot_max(int slot);	/* largest file that fits, 0 if none */
+
+/* the file in the area if it is this one (and its MD5 checks): its data
  * and length; NULL if not */
-const uint8_t *sfflash_find(const char *name, uint32_t size, uint32_t date, uint32_t *len);
+const uint8_t *flashslot_find(int slot, const char *name, uint32_t size, uint32_t date, uint32_t *len);
 
-/* copy the file into flash: its data, or NULL (prog may stop it by
+/* copy the file into the area: its data, or NULL (prog may stop it by
  * returning non-zero) */
-const uint8_t *sfflash_copy(const char *path, const char *name, uint32_t size, uint32_t date,
-			    int (*prog)(uint32_t done, uint32_t total), uint32_t *len);
+const uint8_t *flashslot_copy(int slot, const char *path, const char *name, uint32_t size, uint32_t date,
+			      int (*prog)(uint32_t done, uint32_t total), uint32_t *len);
+
+/* the SoundFont area, as before */
+#define sfflash_max() flashslot_max(FLASH_FONT)
+#define sfflash_find(n, s, d, l) flashslot_find(FLASH_FONT, n, s, d, l)
+#define sfflash_copy(p, n, s, d, pr, l) flashslot_copy(FLASH_FONT, p, n, s, d, pr, l)
 
 #endif
