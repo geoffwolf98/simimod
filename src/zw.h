@@ -7,7 +7,7 @@
 
 /* release number: shown on the help screen and by zimprep --version */
 #define PWG_VERSION SM_VERSION
-#define SM_VERSION "0.3.0"
+#define SM_VERSION "0.4.0"
 
 #include <stdint.h>
 #include <stddef.h>

@@ -12,8 +12,9 @@
 #include "zw.h"
 #include "font.h"
 #include "gfx.h"
-#include "fat.h"
-#include "blockdev.h"
+#include "ff.h"
+#include "store.h"
+#include "lencache.h"
 #include "overlay.h"
 #include "lcd.h"
 #include "kbd.h"
@@ -25,7 +26,8 @@
 #include "md5.h"
 #include "songlen.h"
 
-#define MUSIC_DIR  "SIMIMOD"
+#define MUSIC_DIR  "/SIMIMOD"
+#define CFG_PATH   "/SIMIMOD/SIMIMOD.CFG"
 #define RATE       32000
 #define MAX_ENTRIES 256
 #define MAX_MOD    (448u * 1024u)	/* largest module tried (RAM decides) */
@@ -40,13 +42,12 @@ void *zw_calloc(size_t n) { return calloc(1, n ? n : 1); }
 void zw_free(void *p) { free(p); }
 void *zw_realloc(void *p, size_t o, size_t n) { (void)o; return realloc(p, n ? n : 1); }
 void zw_log(const char *fmt, ...) { (void)fmt; }
-int plat_sector_read(uint32_t lba, void *buf, uint32_t count) { return sd_read(lba, buf, count); }
 
 /* ------------------------------------------------------------------ */
 
 enum { T_DIR, T_MOD, T_SID, T_MID };
 typedef struct entry {
-	char name[13];
+	char *name;		/* UTF-8, long name (heap) */
 	uint8_t type;
 	uint32_t size;
 	uint32_t *len_ms;	/* SID: length of each subtune, from Songlengths (heap) */
@@ -56,9 +57,9 @@ typedef struct entry {
 #define QUIET_END_MS 5000	/* a SID silent this long has ended */
 
 static uint8_t fb[SCREEN_STRIDE * SCREEN_H];
-static fat_vol_t vol;
+static FATFS fs;
 static int card_ok;
-static char dir[96] = MUSIC_DIR;	/* folder shown, from the card root */
+static char dir[256] = MUSIC_DIR;	/* folder shown */
 static entry_t ent[MAX_ENTRIES];
 static int nent, sel, top;
 static char status[128];
@@ -70,7 +71,7 @@ enum { S_LIST, S_PLAY };
 static int screen = S_LIST;
 static uint8_t *file_data;		/* the file playing (heap) */
 static int play_type;			/* T_MOD or T_SID */
-static int sid_limit_s = 600;		/* a SID without a known length: next after this (0 never) */
+/* sid_limit_s: a SID without a known length ends at this (0 never); see settings */
 static char lens_note[48];		/* what the song length lookup found */
 static int playing = -1;		/* entry playing, -1 none */
 static int paused;
@@ -110,6 +111,68 @@ static void txt_right(int xr, int base, int f, const char *s, int colour)
 	txt(xr - font_width(f, s, strlen(s)), base, f, s, colour);
 }
 
+/* text cut to fit maxw pixels, ending "..." if cut (on a UTF-8 character
+ * boundary) */
+static void txt_fit(int x, int base, int f, const char *s, int maxw, int colour)
+{
+	char b[300];
+	size_t n = strlen(s);
+	if (font_width(f, s, n) <= maxw) {
+		txt(x, base, f, s, colour);
+		return;
+	}
+	if (n > sizeof(b) - 4)
+		n = sizeof(b) - 4;
+	while (n > 0) {
+		do
+			--n;
+		while (n > 0 && ((unsigned char)s[n] & 0xc0) == 0x80);
+		memcpy(b, s, n);
+		strcpy(b + n, "...");
+		if (font_width(f, b, n + 3) <= maxw)
+			break;
+	}
+	txt(x, base, f, b, colour);
+}
+
+/* ---- settings, kept in /SIMIMOD/SIMIMOD.CFG ---- */
+
+static int sid_limit_s = 600;	/* a SID without a known length ends at this (0 never) */
+static uint32_t settings_changed;	/* when, 0 if saved */
+
+static void settings_load(void)
+{
+	uint8_t b[256];
+	uint32_t n;
+	char *p;
+	if (store_read_into(CFG_PATH, b, sizeof(b) - 1, &n) != ZW_OK)
+		return;
+	b[n] = 0;
+	for (p = (char *)b; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL) {
+		int v;
+		if (sscanf(p, "volume=%d", &v) == 1)
+			audio_set_volume(v);
+		else if (sscanf(p, "sid_limit=%d", &v) == 1 && (v == 0 || v == 300 || v == 600 || v == 1200))
+			sid_limit_s = v;
+		else if (sscanf(p, "mod_blend=%d", &v) == 1)
+			modplay_set_blend(v);
+	}
+}
+
+static void settings_save(void)
+{
+	char b[128];
+	int n = snprintf(b, sizeof(b), "volume=%d\nsid_limit=%d\nmod_blend=%d\n", audio_volume(), sid_limit_s,
+			 modplay_blend());
+	store_write(CFG_PATH, b, (uint32_t)n);
+	settings_changed = 0;
+}
+
+static void settings_touch(void)
+{
+	settings_changed = now_ms() | 1;
+}
+
 /* ------------------------------------------------------------------ */
 /* the folder list */
 
@@ -127,24 +190,21 @@ static int ext_type(const char *n)
 	return -1;
 }
 
-static int list_cb(void *arg, const fat_file_t *f)
+static void add_entry(const FILINFO *fi)
 {
 	int t;
-	(void)arg;
-	if (nent >= MAX_ENTRIES || f->name[0] == '.')
-		return 0;
-	if (f->attr & 0x08)		/* volume label */
-		return 0;
-	t = (f->attr & 0x10) ? T_DIR : ext_type(f->name);
+	if (nent >= MAX_ENTRIES || fi->fname[0] == '.' || (fi->fattrib & (AM_HID | AM_SYS)))
+		return;
+	t = (fi->fattrib & AM_DIR) ? T_DIR : ext_type(fi->fname);
 	if (t < 0)
-		return 0;
+		return;
 	memset(&ent[nent], 0, sizeof(ent[0]));
-	strncpy(ent[nent].name, f->name, sizeof(ent[0].name) - 1);
-	ent[nent].name[sizeof(ent[0].name) - 1] = 0;
+	ent[nent].name = strdup(fi->fname);
+	if (!ent[nent].name)
+		return;
 	ent[nent].type = (uint8_t)t;
-	ent[nent].size = f->size;
+	ent[nent].size = (uint32_t)fi->fsize;
 	nent++;
-	return 0;
 }
 
 static int ent_cmp(const void *a, const void *b)
@@ -159,18 +219,24 @@ static void find_lengths(void);
 
 static void load_dir(void)
 {
-	int r, i;
+	static DIR d;		/* static: keep the 4 KB stack free */
+	static FILINFO fi;
+	int i;
 	for (i = 0; i < nent; ++i) {
 		free(ent[i].len_ms);
-		ent[i].len_ms = NULL;
-		ent[i].nlen = 0;
+		free(ent[i].name);
 	}
+	memset(ent, 0, sizeof(ent));
 	nent = sel = top = 0;
 	if (!card_ok)
 		return;
-	r = fat_list(&vol, dir, list_cb, NULL);
-	if (r < 0)
+	if (f_opendir(&d, dir) != FR_OK) {
 		snprintf(status, sizeof(status), "No %s folder on the card", dir);
+		return;
+	}
+	while (f_readdir(&d, &fi) == FR_OK && fi.fname[0])
+		add_entry(&fi);
+	f_closedir(&d);
 	qsort(ent, nent, sizeof(ent[0]), ent_cmp);
 	find_lengths();
 }
@@ -198,7 +264,7 @@ static void top_bar(void)
 	gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, 0, 0, SCREEN_W, TOP_H, BLACK);
 	txt(4, 13, FONT_SMALLL, "simimod " SM_VERSION, WHITE);
 	snprintf(s, sizeof(s), "/%s", dir);
-	txt(100, 13, FONT_SMALLL, s, WHITE);
+	txt_fit(100, 13, FONT_SMALLL, s, SCREEN_W - 150, WHITE);
 	if (battery >= 0) {
 		snprintf(s, sizeof(s), "%d%%%s", battery & 0x7f, (battery & 0x80) ? "+" : "");
 		txt_right(SCREEN_W - 4, 13, FONT_SMALLL, s, WHITE);
@@ -248,10 +314,10 @@ static void draw_play_mod(void)
 	int y = TOP_H + 26;
 
 	modplay_info(&mi);
-	txt(8, y, FONT_TITLEL, mi.title[0] ? mi.title : ent[playing].name, BLACK);
+	txt_fit(8, y, FONT_TITLEL, mi.title[0] ? mi.title : ent[playing].name, SCREEN_W - 16, BLACK);
 	y += 22;
-	snprintf(s, sizeof(s), "%s   MOD, %d channels", ent[playing].name, mi.channels);
-	txt(8, y, FONT_SMALLL, s, BLACK);
+	snprintf(s, sizeof(s), "MOD, %d channels   %s", mi.channels, ent[playing].name);
+	txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
 	y += 34;
 	time_line(y, mi.played_ms, mi.length_ms, 1);
 	y += 46;
@@ -286,12 +352,12 @@ static void draw_play_sid(void)
 
 	sidplay_info(&si);
 	len = sid_known_len(si.subtune);
-	txt(8, y, FONT_TITLEL, si.title[0] ? si.title : ent[playing].name, BLACK);
+	txt_fit(8, y, FONT_TITLEL, si.title[0] ? si.title : ent[playing].name, SCREEN_W - 16, BLACK);
 	y += 20;
 	txt(8, y, FONT_TEXTL, si.author, BLACK);
 	y += 16;
 	snprintf(s, sizeof(s), "%s   %s", si.released, ent[playing].name);
-	txt(8, y, FONT_SMALLL, s, BLACK);
+	txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
 	y += 30;
 	time_line(y, si.played_ms, len, len > 0);
 	y += 46;
@@ -357,7 +423,7 @@ static void draw(void)
 		}
 		txt(8, ry + 15, FONT_SMALLL, top + i == playing ? (paused ? "||" : ">>") : type_tag[e->type], c);
 		snprintf(s, sizeof(s), "%s%s", e->name, e->type == T_DIR ? "/" : "");
-		txt(44, ry + 15, FONT_TEXTL, s, c);
+		txt_fit(44, ry + 15, FONT_TEXTL, s, SCREEN_W - 44 - (e->type == T_DIR ? 8 : 60), c);
 		if (e->type != T_DIR) {
 			snprintf(s, sizeof(s), "%lu KB", (unsigned long)((e->size + 1023) / 1024));
 			txt_right(SCREEN_W - 8, ry + 15, FONT_SMALLL, s, c);
@@ -431,9 +497,8 @@ static audio_source_t play_source(void)
 static int play_entry(int i)
 {
 	entry_t *e = &ent[i];
-	fat_file_t f;
-	char path[128];
-	uint32_t max = e->type == T_SID ? MAX_SID : MAX_MOD;
+	static char path[300];
+	uint32_t size, max = e->type == T_SID ? MAX_SID : MAX_MOD;
 	int r;
 
 	stop_all();
@@ -450,32 +515,23 @@ static int play_entry(int i)
 	snprintf(status, sizeof(status), "Loading %s...", e->name);
 	draw();
 	snprintf(path, sizeof(path), "%s/%s", dir, e->name);
-	memset(&f, 0, sizeof(f));
-	if (fat_lookup(&vol, path, &f) < 0 || fat_build_extents(&vol, &f, NULL, NULL) < 0) {
-		fat_close(&f);
-		snprintf(status, sizeof(status), "%s: cannot open", e->name);
-		return -1;
-	}
-	file_data = malloc(f.size ? f.size : 1);
-	if (!file_data) {
+	r = store_read_alloc(path, max, &file_data, &size);
+	if (r == ZW_ENOMEM) {
 		uint32_t fr, big;
-		fat_close(&f);
 		mem_free(&fr, &big);
 		snprintf(status, sizeof(status), "%s: not enough memory (%lu KB, %lu KB free)", e->name,
 			 (unsigned long)(e->size / 1024), (unsigned long)(big / 1024));
 		return -1;
 	}
-	r = fat_read(&vol, &f, 0, file_data, f.size);
-	fat_close(&f);
 	if (r < 0) {
 		stop_all();
-		snprintf(status, sizeof(status), "%s: read error", e->name);
+		snprintf(status, sizeof(status), "%s: %s", e->name, r == ZW_ENOTFOUND ? "cannot open" : "read error");
 		return -1;
 	}
 	if (e->type == T_SID)
-		r = sidplay_open(file_data, f.size, audio_rate(), 0);
+		r = sidplay_open(file_data, size, audio_rate(), 0);
 	else
-		r = modplay_open(file_data, f.size, audio_rate());
+		r = modplay_open(file_data, size, audio_rate());
 	if (r < 0) {
 		stop_all();
 		snprintf(status, sizeof(status), r == ZW_ENOMEM ? "%s: not enough memory" : "%s: not a %s file it can play",
@@ -613,54 +669,45 @@ static void move_position(int step)
 /* the selected file's size and MD5, to compare with md5sum on a PC */
 static void check_file(void)
 {
+	static FIL f;		/* static: keep the 4 KB stack free */
 	entry_t *e;
-	fat_file_t f;
-	char path[128], hx[33];
+	static char path[300];
+	char hx[33];
 	uint8_t *buf, d[16];
 	md5_t m;
-	uint32_t off = 0;
+	UINT got = 0;
+	FSIZE_t total = 0;
+	FRESULT fr = FR_OK;
 	if (!nent || ent[sel].type == T_DIR)
 		return;
 	e = &ent[sel];
 	snprintf(path, sizeof(path), "%s/%s", dir, e->name);
-	memset(&f, 0, sizeof(f));
 	buf = malloc(16384);
-	if (!buf || fat_lookup(&vol, path, &f) < 0 || fat_build_extents(&vol, &f, NULL, NULL) < 0) {
+	if (!buf || f_open(&f, path, FA_READ) != FR_OK) {
 		free(buf);
-		fat_close(&f);
 		snprintf(status, sizeof(status), "%s: cannot open", e->name);
 		return;
 	}
 	snprintf(status, sizeof(status), "Checking %s...", e->name);
 	draw();
 	md5_init(&m);
-	while (off < f.size) {
-		uint32_t n = ZW_MIN(f.size - off, 16384u);
-		if (fat_read(&vol, &f, off, buf, n) < 0)
-			break;
-		md5_add(&m, buf, n);
-		off += n;
-	}
-	fat_close(&f);
+	do {
+		fr = f_read(&f, buf, 16384, &got);
+		md5_add(&m, buf, got);
+		total += got;
+	} while (fr == FR_OK && got == 16384);
+	f_close(&f);
 	free(buf);
-	if (off < f.size) {
+	if (fr != FR_OK) {
 		snprintf(status, sizeof(status), "%s: read error", e->name);
 		return;
 	}
 	md5_done(&m, d);
 	md5_hex(d, hx);
-	snprintf(status, sizeof(status), "%lu bytes  MD5 %s", (unsigned long)f.size, hx);
+	snprintf(status, sizeof(status), "%lu bytes  MD5 %s", (unsigned long)total, hx);
 }
 
-/* ---- SID lengths from Songlengths.md5 ---- */
-
-typedef struct { fat_file_t f; } dbctx_t;
-
-static int db_read(void *ctx, uint32_t off, void *buf, uint32_t len)
-{
-	dbctx_t *c = ctx;
-	return fat_read(&vol, &c->f, off, buf, len) < 0;
-}
+/* ---- SID lengths from Songlengths.md5 (lencache.c) ---- */
 
 static int db_progress(void *ctx, uint32_t done, uint32_t total)
 {
@@ -680,82 +727,39 @@ static int db_progress(void *ctx, uint32_t done, uint32_t total)
 	return stop;
 }
 
-/* the file's MD5 (whole file, as Songlengths.md5 uses); 0 ok */
-static int file_md5(const char *path, uint8_t out[16], uint8_t *buf, uint32_t buflen)
-{
-	fat_file_t f;
-	md5_t m;
-	uint32_t off = 0;
-	memset(&f, 0, sizeof(f));
-	if (fat_lookup(&vol, path, &f) < 0 || fat_build_extents(&vol, &f, NULL, NULL) < 0) {
-		fat_close(&f);
-		return -1;
-	}
-	md5_init(&m);
-	while (off < f.size) {
-		uint32_t n = ZW_MIN(f.size - off, buflen);
-		if (fat_read(&vol, &f, off, buf, n) < 0) {
-			fat_close(&f);
-			return -1;
-		}
-		md5_add(&m, buf, n);
-		off += n;
-	}
-	fat_close(&f);
-	md5_done(&m, out);
-	return 0;
-}
-
-/* for the SIDs in this folder, find their lengths in Songlengths.md5
- * (copied to the card as SONGLEN.MD5, in SIMIMOD or the top folder;
- * a long name copied from Windows or Linux also shows as SONGLE~1.MD5) */
+/* for the SIDs in this folder: their HVSC fingerprints, then the lengths
+ * from the cache on the card or, the first time, from the list */
 static void find_lengths(void)
 {
-	static const char *const names[] = { MUSIC_DIR "/SONGLEN.MD5", "SONGLEN.MD5",
-					     MUSIC_DIR "/SONGLE~1.MD5", "SONGLE~1.MD5" };
-	dbctx_t db;
 	sl_want_t *w;
 	uint8_t *buf;
-	int i, n = 0, nsid = 0, found;
+	int i, n = 0, nsid = 0;
 	lens_note[0] = 0;
 	for (i = 0; i < nent; ++i)
 		if (ent[i].type == T_SID)
 			nsid++;
 	if (!nsid)
 		return;
-	memset(&db, 0, sizeof(db));
-	for (i = 0; i < (int)ZW_COUNT(names); ++i)
-		if (fat_lookup(&vol, names[i], &db.f) == 0)
-			break;
-	if (i == (int)ZW_COUNT(names)) {
-		strcpy(lens_note, "no SONGLEN.MD5 on the card");
-		return;
-	}
-	if (fat_build_extents(&vol, &db.f, NULL, NULL) < 0) {
-		fat_close(&db.f);
-		return;
-	}
 	w = malloc(sizeof(sl_want_t) * (size_t)nsid);
-	buf = malloc(8192);
+	buf = malloc(MAX_SID);
 	if (!w || !buf) {
 		free(w);
 		free(buf);
-		fat_close(&db.f);
 		return;
 	}
 	for (i = 0; i < nent; ++i) {
-		char path[128];
+		static char path[300];
+		uint32_t sz;
 		if (ent[i].type != T_SID)
 			continue;
 		snprintf(path, sizeof(path), "%s/%s", dir, ent[i].name);
-		if (file_md5(path, w[n].md5, buf, 8192) == 0) {
+		if (store_read_into(path, buf, MAX_SID, &sz) == 0 && songlen_sid_fingerprint(buf, sz, w[n].md5) == 0) {
 			w[n].tag = (int16_t)i;
 			n++;
 		}
 	}
 	free(buf);
-	found = songlen_scan(db_read, &db, db.f.size, w, n, db_progress, NULL);
-	fat_close(&db.f);
+	lencache_lookup(w, n, db_progress, NULL, lens_note, sizeof(lens_note));
 	for (i = 0; i < n; ++i) {
 		if (w[i].ms) {
 			ent[w[i].tag].len_ms = w[i].ms;
@@ -764,8 +768,6 @@ static void find_lengths(void)
 	}
 	free(w);
 	drain_keys();
-	if (found >= 0)
-		snprintf(lens_note, sizeof(lens_note), "song lengths: %d of %d SIDs", found, nsid);
 	status[0] = 0;
 }
 
@@ -792,10 +794,10 @@ static void enter(void)
 static void up(void)
 {
 	char *p = strrchr(dir, '/');
-	if (!p)
+	if (!p || p == dir)
 		return;		/* already at /SIMIMOD */
 	{
-		char was[13];
+		char was[256];
 		int i;
 		stop_all();
 		strncpy(was, p + 1, sizeof(was) - 1);
@@ -825,10 +827,12 @@ static void key_play(int code)
 	case 's': case 'S': {
 		int b = modplay_blend();
 		modplay_set_blend(b == 0 ? 25 : b == 25 ? 50 : 0);
+		settings_touch();
 		break;
 	}
 	case 'l': case 'L':	/* SID without a known length: the longest it plays */
 		sid_limit_s = sid_limit_s == 300 ? 600 : sid_limit_s == 600 ? 1200 : sid_limit_s == 1200 ? 0 : 300;
+		settings_touch();
 		break;
 	case '0': stop_all(); screen = S_LIST; strcpy(status, "Stopped"); break;
 	}
@@ -838,8 +842,8 @@ static void key(int code)
 {
 	/* both screens */
 	switch (code) {
-	case '+': case '=': audio_set_volume(audio_volume() + 1); return;
-	case '-': case '_': audio_set_volume(audio_volume() - 1); return;
+	case '+': case '=': audio_set_volume(audio_volume() + 1); settings_touch(); return;
+	case '-': case '_': audio_set_volume(audio_volume() - 1); settings_touch(); return;
 	case 'M': loader_menu(); return;		/* Shift+M */
 	}
 	if (screen == S_PLAY) {
@@ -876,11 +880,9 @@ int main(void)
 	strcpy(status, "Starting...");
 	draw();
 
-	if (sd_init() == 0) {
-		bd_init(4);	/* the card is read in big runs: a small cache leaves RAM for music */
-		if (fat_mount(&vol) == 0)
-			card_ok = 1;
-	}
+	if (f_mount(&fs, "", 1) == FR_OK)
+		card_ok = 1;
+	settings_load();
 	load_dir();
 	{
 		uint32_t fr, big;
@@ -948,6 +950,9 @@ int main(void)
 				dirty = 1;
 			}
 		}
+		/* settings: saved 3 s after the last change */
+		if (settings_changed && t - settings_changed >= 3000 && card_ok)
+			settings_save();
 		/* meters and time move while something plays */
 		if ((tone_mode || (playing >= 0 && !paused)) && t - last_draw >= 100)
 			dirty = 1;

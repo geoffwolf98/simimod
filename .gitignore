@@ -2,3 +2,4 @@ build-pico/
 *.uf2
 host/smwav
 host/csid.o
+host/fstest

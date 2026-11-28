@@ -5,10 +5,23 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.3.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
+Version 0.4.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## Changes
 
+* 0.4.0: the card is read and written with FatFs (ChaN) instead of
+  PicoWikiGuide's read-only FAT code: long file names (and FAT32 or
+  exFAT cards); `Songlengths.md5` under its own name; the song lengths
+  found are kept in `SIMIMOD/LENCACHE.BIN`, so a folder's SIDs are
+  looked up in the big list only once; volume, the SID limit and the
+  MOD stereo blend are kept in `SIMIMOD/SIMIMOD.CFG` (saved 3 seconds
+  after a change). Files are written under a new name and then renamed,
+  so a power cut leaves the old file or the new one.
+* 0.3.1: SID lengths now found: Songlengths.md5 is keyed by
+  libsidplayfp's tune fingerprint (MD5 of the C64 data plus init and
+  play address, song count, speeds, NTSC), not the MD5 of the whole
+  file as 0.3.0 assumed. (C still shows the whole file's MD5, for
+  checking copies with md5sum.)
 * 0.3.0: SID tune lengths: HVSC's `Songlengths.md5` on the card (as
   `SONGLEN.MD5`) gives each tune's real length, with a progress bar;
   without it a tune ends after 5 seconds of silence, or at a limit (L:
@@ -48,9 +61,9 @@ Version 0.3.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## On the PicoCalc
 
-1. Make a folder `SIMIMOD` in the top of the FAT32 SD card and put
-   .MOD, .SID and .MID files in it (folders inside it are fine). Names
-   must be 8.3 for now (`AXELF.MOD`, not `Axel F remix.mod`).
+1. Make a folder `SIMIMOD` in the top of the SD card (FAT32 or exFAT)
+   and put .MOD, .SID and .MID files in it (folders inside it are
+   fine; long names are fine).
 2. Copy `simimod-VERSION.uf2` into the card's `pico2-apps` folder and
    choose it from pelrun's UF2 loader menu (or hold BOOTSEL and copy it
    to the Pico's drive).
@@ -89,19 +102,25 @@ SID tune lengths: a .SID file does not say how long its tunes are.
 simimod ends a tune at the first of: its length in HVSC's song length
 list, if that is on the card; 5 seconds of silence; the limit set with L.
 For the list, copy `C64Music/DOCUMENTS/Songlengths.md5` from HVSC to the
-card as `SONGLEN.MD5`, in `SIMIMOD` or the top folder. It is read once
-each time a folder with SIDs is opened (a few seconds; Esc skips it),
-for the SIDs in that folder; the list screen then says how many it
-found.
+card's `SIMIMOD` folder (or the top folder; `SONGLEN.MD5` also works).
+The first time a folder with SIDs is opened, its tunes are looked up in
+the list (a few seconds; Esc skips it); what is found, or not found, is
+kept in `SIMIMOD/LENCACHE.BIN`, so after that the folder opens at once.
+The list screen says how many were found. A new list (another size or
+date) starts the cache again. The list is keyed by libsidplayfp's tune
+fingerprint, which simimod works out from each file.
+
+simimod writes only these files, all in `SIMIMOD`: `SIMIMOD.CFG`
+(settings) and `LENCACHE.BIN`.
 
 SID tunes: PSID files play; RSID files (which expect a whole C64 with
 its interrupts) often do not. The High Voltage SID Collection
-(hvsc.c64.org) has some 60,000 tunes; rename to 8.3 for now.
+(hvsc.c64.org) has some 60,000 tunes.
 
 Modules bigger than about 430 KB (the start screen shows the figure) do not fit in RAM yet (the PicoCalc's
 8 MB PSRAM may be used for them later). Free test modules: the `songs`
 folder of github.com/martincameron/micromod (Strange.mod and
-TestModFive.mod fit; rename to 8.3).
+TestModFive.mod fit).
 
 The bottom lines show the sample rate, volume, how much of core 1 the
 sound takes, and "clicks": buffers that were not ready in time (should
@@ -127,7 +146,7 @@ Needs the Pico SDK 2.x and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.3.0.uf2
+    cp build-pico/simimod.uf2 simimod-0.4.0.uf2
 
 PC test (any Linux with gcc):
 
@@ -142,21 +161,26 @@ PC test (any Linux with gcc):
   sound), and from PicoWikiGuide `lcd.c`, `kbd.c`, `sd.c`.
 * `src/`: code that does not touch the hardware: `modplay.c` (.MOD
   playback), `sidplay.c` (.SID playback), `songlen.c` (Songlengths.md5),
-  `md5.c`, `tone.c` (test tones),
-  and from PicoWikiGuide the FAT32 reader, block cache, fonts and
+  `md5.c`, `store.c` (whole files over FatFs), `lencache.c` (song
+  length cache), `tone.c` (test tones),
+  and from PicoWikiGuide the fonts and
   drawing.
 * `fonts/`: the built-in fonts (from PicoWikiGuide).
 * `third_party/micromod/`: Martin Cameron's micromod (BSD licence, see
   its `LICENCE.txt`), with a small addition for the position shown.
+* `third_party/fatfs/`: ChaN's FatFs R0.16 (BSD-style, see its
+  `LICENSE.txt`); settings at the top of `ffconf.h`.
 * `third_party/csid/`: Hermit's cSID-light (see its `README.txt`).
 * `tools/mkcsidwf.c`: makes cSID's waveform tables.
-* `host/`: PC test programs.
+* `host/`: PC test programs: `smwav` (music to WAV) and `fstest` (the
+  card code on a card image: `mkfs.vfat` an image, `mcopy` files in,
+  run, then `fsck.vfat -n` it).
 
 ## Next
 
 1. MIDI (TinySoundFont with a small SoundFont in flash).
 2. A MOD editor.
-3. Long file names, big modules in PSRAM, pattern view, play a whole folder, screen off while
+3. Big modules in PSRAM, pattern view, play a whole folder, screen off while
    playing, battery switch-off.
 
 ## Licence

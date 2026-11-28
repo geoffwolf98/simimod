@@ -1,10 +1,14 @@
 # PC tests: make -C host
 CFLAGS ?= -O2 -Wall -Wextra
 TOP = ..
-INC = -I$(TOP)/src -I$(TOP)/third_party/micromod -I$(TOP)/third_party/csid
+INC = -I$(TOP)/src -I$(TOP)/third_party/micromod -I$(TOP)/third_party/csid -I$(TOP)/third_party/fatfs
 SRC = smwav.c $(TOP)/src/modplay.c $(TOP)/third_party/micromod/micromod.c $(TOP)/src/sidplay.c
 smwav: $(SRC) $(TOP)/third_party/csid/csid.c
 	$(CC) $(CFLAGS) $(INC) -c -fsingle-precision-constant -w -o csid.o $(TOP)/third_party/csid/csid.c
 	$(CC) $(CFLAGS) $(INC) -o $@ $(SRC) csid.o -lm
 clean:
-	rm -f smwav csid.o
+	rm -f smwav csid.o fstest
+
+FATFS = $(TOP)/third_party/fatfs/ff.c $(TOP)/third_party/fatfs/ffsystem.c $(TOP)/third_party/fatfs/ffunicode.c
+fstest: fstest.c diskio_img.c $(TOP)/src/store.c $(TOP)/src/lencache.c $(TOP)/src/songlen.c $(TOP)/src/md5.c $(FATFS)
+	$(CC) $(CFLAGS) -Wno-unused-parameter $(INC) -o $@ $^

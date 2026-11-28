@@ -4,9 +4,63 @@
 #include <stdlib.h>
 #include <string.h>
 #include "songlen.h"
+#include "md5.h"
 
 #define CHUNK 4096
 #define LINE_MAX_LEN 4096	/* a tune with many subtunes has a long line */
+
+/* libsidplayfp PSID::createMD5, which HVSC's Songlengths.md5 is keyed by */
+int songlen_sid_fingerprint(const uint8_t *d, uint32_t len, uint8_t out[16])
+{
+	md5_t m;
+	uint8_t t[6];
+	uint32_t off, load, init, play, songs, speed, s;
+	int rsid, ntsc = 0;
+	if (len < 0x76 || (memcmp(d, "PSID", 4) && memcmp(d, "RSID", 4)))
+		return -1;
+	rsid = d[0] == 'R';
+	off = (uint32_t)(d[6] << 8 | d[7]);
+	load = (uint32_t)(d[8] << 8 | d[9]);
+	init = (uint32_t)(d[10] << 8 | d[11]);
+	play = (uint32_t)(d[12] << 8 | d[13]);
+	songs = (uint32_t)(d[14] << 8 | d[15]);
+	speed = (uint32_t)d[18] << 24 | (uint32_t)d[19] << 16 | (uint32_t)d[20] << 8 | d[21];
+	if (off + 2 > len)
+		return -1;
+	if (load == 0) {	/* the load address is the data's first two bytes */
+		load = (uint32_t)(d[off] | d[off + 1] << 8);
+		off += 2;
+	}
+	if (init == 0)
+		init = load;
+	if (songs > 256)
+		songs = 256;
+	if (rsid)
+		speed = 0xffffffffu;	/* real C64 tunes count as CIA timed */
+	if ((d[4] << 8 | d[5]) >= 2 && len >= 0x78) {
+		uint32_t flags = (uint32_t)(d[0x76] << 8 | d[0x77]);
+		ntsc = !(flags & 1) && (flags & 0x0c) == 0x08;	/* not MUS, NTSC only */
+	}
+	md5_init(&m);
+	md5_add(&m, d + off, len - off);
+	t[0] = (uint8_t)init;
+	t[1] = (uint8_t)(init >> 8);
+	t[2] = (uint8_t)play;
+	t[3] = (uint8_t)(play >> 8);
+	t[4] = (uint8_t)songs;
+	t[5] = (uint8_t)(songs >> 8);
+	md5_add(&m, t, 6);
+	for (s = 0; s < songs; ++s) {
+		uint8_t sp = (speed >> (s < 31 ? s : 31)) & 1 ? 60 : 0;
+		md5_add(&m, &sp, 1);
+	}
+	if (ntsc) {
+		t[0] = 2;
+		md5_add(&m, t, 1);
+	}
+	md5_done(&m, out);
+	return 0;
+}
 
 int32_t songlen_parse_time(const char *s, const char **end)
 {
