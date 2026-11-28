@@ -5,10 +5,12 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.6.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
+Version 0.6.1 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## Changes
 
+* 0.6.1: the idle switch-off no longer switches off at once (a time
+  taken just after the loop's clock wrapped round when subtracted).
 * 0.6.0: .MID playback (format 0 and 1) with TinySoundFont, changed to
   play 16-bit samples straight from flash. A .sf2 in `SIMIMOD` is
   copied into spare flash once (checked by MD5 each session); without
@@ -215,7 +217,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.6.0.uf2
+    cp build-pico/simimod.uf2 simimod-0.6.1.uf2
 
 PC test (any Linux with gcc):
 

@@ -659,7 +659,7 @@ static void ftp_mode(void)
 			if (code == KC_ESC && state == KS_PRESSED)
 				goto out;
 		}
-		if (ftpd_status()->connected)	/* a client counts as use */
+		if (ftpd_status()->connected || (int32_t)(t - last_key_ms) < 0)	/* a client counts as use */
 			last_key_ms = t;
 		else if (t - last_key_ms >= OFF_MS) {
 			off_after = 1;	/* idle with Wi-Fi on: stop and switch off */
@@ -1256,7 +1256,7 @@ int main(void)
 		int code, state, dirty = 0;
 		uint32_t t = now_ms();
 		while (kbd_read(&code, &state)) {
-			last_key_ms = now_ms();
+			last_key_ms = t;	/* t, not now_ms(): later than t, t - last_key_ms would wrap round */
 			if (state == KS_PRESSED ||
 			    (state == KS_HOLD && (code == KC_UP || code == KC_DOWN || code == '+' || code == '-'))) {
 				key(code);
@@ -1314,8 +1314,9 @@ int main(void)
 				dirty = 1;
 			}
 		}
-		/* idle switch-off: 5 minutes with no key and no music */
-		if ((playing >= 0 && !paused) || tone_mode) {
+		/* idle switch-off: 5 minutes with no key and no music.  Times are
+		 * compared signed, so a time set later than t counts as just now. */
+		if ((playing >= 0 && !paused) || tone_mode || (int32_t)(t - last_key_ms) < 0) {
 			last_key_ms = t;
 		} else if (t - last_key_ms >= OFF_MS) {
 			power_off();
@@ -1331,7 +1332,7 @@ int main(void)
 			dirty = 1;
 		}
 		/* settings: saved 3 s after the last change */
-		if (settings_changed && t - settings_changed >= 3000 && card_ok)
+		if (settings_changed && (int32_t)(t - settings_changed) >= 3000 && card_ok)
 			settings_save();
 		/* meters and time move while something plays */
 		if ((tone_mode || (playing >= 0 && !paused)) && t - last_draw >= 100)
