@@ -2,7 +2,7 @@
  * simimod - music player for the ClockworkPi PicoCalc (Pico 2 / 2 W)
  *
  * The file list of the SD card's SIMIMOD folder (folders, .MOD, .SID,
- * .MID), .MOD playback with a now-playing screen, and test tones.
+ * .MID), .MOD and .SID playback with a now-playing screen, test tones.
  */
 #include <stdio.h>
 #include <string.h>
@@ -21,11 +21,13 @@
 #include "audio.h"
 #include "tone.h"
 #include "modplay.h"
+#include "sidplay.h"
 
 #define MUSIC_DIR  "SIMIMOD"
 #define RATE       32000
 #define MAX_ENTRIES 256
-#define MAX_MOD    (400u * 1024u)	/* largest module loaded into RAM */
+#define MAX_MOD    (320u * 1024u)	/* largest module loaded into RAM */
+#define MAX_SID    (0x7e + 65536u)
 
 /* what the shared code expects from a platform */
 zw_stats_t zw_stats;
@@ -60,7 +62,9 @@ static int tone_mode;			/* 0 off, else the key that started it */
 
 enum { S_LIST, S_PLAY };
 static int screen = S_LIST;
-static uint8_t *mod_data;		/* the module playing (heap) */
+static uint8_t *file_data;		/* the file playing (heap) */
+static int play_type;			/* T_MOD or T_SID */
+static int sid_limit_s = 180;		/* a SID has no end: next after this (0 never) */
 static int playing = -1;		/* entry playing, -1 none */
 static int paused;
 
@@ -181,11 +185,30 @@ static void audio_panel(int y)
 	txt(4, y + 46, FONT_SMALLL, status, BLACK);
 }
 
-static void draw_play(void)
+static void time_line(int y, uint32_t ms, uint32_t len_ms, int show_len)
+{
+	char s[64];
+	if (show_len)
+		snprintf(s, sizeof(s), "%lu:%02lu / %lu:%02lu", (unsigned long)(ms / 60000), (unsigned long)(ms / 1000 % 60),
+			 (unsigned long)(len_ms / 60000), (unsigned long)(len_ms / 1000 % 60));
+	else
+		snprintf(s, sizeof(s), "%lu:%02lu", (unsigned long)(ms / 60000), (unsigned long)(ms / 1000 % 60));
+	txt(8, y, FONT_TITLEL, s, BLACK);
+	if (paused)
+		txt_right(SCREEN_W - 8, y, FONT_TITLEL, "PAUSED", BLACK);
+	if (show_len) {	/* progress */
+		int w = len_ms ? (int)((uint64_t)(SCREEN_W - 16) * ZW_MIN(ms, len_ms) / len_ms) : 0;
+		gfx_rect(fb, SCREEN_STRIDE, SCREEN_H, 8, y + 12, SCREEN_W - 16, 10, BLACK);
+		if (w > 2)
+			gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, 9, y + 13, w - 2, 8, BLACK);
+	}
+}
+
+static void draw_play_mod(void)
 {
 	char s[160];
 	modplay_info_t mi;
-	int y = TOP_H + 26, w;
+	int y = TOP_H + 26;
 
 	modplay_info(&mi);
 	txt(8, y, FONT_TITLEL, mi.title[0] ? mi.title : ent[playing].name, BLACK);
@@ -193,19 +216,8 @@ static void draw_play(void)
 	snprintf(s, sizeof(s), "%s   MOD, %d channels", ent[playing].name, mi.channels);
 	txt(8, y, FONT_SMALLL, s, BLACK);
 	y += 34;
-	snprintf(s, sizeof(s), "%lu:%02lu / %lu:%02lu", (unsigned long)(mi.played_ms / 60000),
-		 (unsigned long)(mi.played_ms / 1000 % 60), (unsigned long)(mi.length_ms / 60000),
-		 (unsigned long)(mi.length_ms / 1000 % 60));
-	txt(8, y, FONT_TITLEL, s, BLACK);
-	if (paused)
-		txt_right(SCREEN_W - 8, y, FONT_TITLEL, "PAUSED", BLACK);
-	y += 12;
-	/* progress through the song */
-	w = mi.length_ms ? (int)((uint64_t)(SCREEN_W - 16) * ZW_MIN(mi.played_ms, mi.length_ms) / mi.length_ms) : 0;
-	gfx_rect(fb, SCREEN_STRIDE, SCREEN_H, 8, y, SCREEN_W - 16, 10, BLACK);
-	if (w > 2)
-		gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, 9, y + 1, w - 2, 8, BLACK);
-	y += 34;
+	time_line(y, mi.played_ms, mi.length_ms, 1);
+	y += 46;
 	snprintf(s, sizeof(s), "Position %d of %d    Row %d", mi.seq_pos + 1, mi.seq_len, mi.row);
 	txt(8, y, FONT_TEXTL, s, BLACK);
 	y += 22;
@@ -216,8 +228,54 @@ static void draw_play(void)
 
 	audio_panel(FOOT_Y);
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
-	txt(4, SCREEN_H - 20, FONT_SMALLL, "Space pause  Left/Right position  Up/Down track", BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Space pause  Left/Right position  Up/Down file", BLACK);
 	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  S stereo  Esc list (keeps playing)", BLACK);
+}
+
+static void draw_play_sid(void)
+{
+	char s[160];
+	sidplay_info_t si;
+	int y = TOP_H + 26;
+
+	sidplay_info(&si);
+	txt(8, y, FONT_TITLEL, si.title[0] ? si.title : ent[playing].name, BLACK);
+	y += 20;
+	txt(8, y, FONT_TEXTL, si.author, BLACK);
+	y += 16;
+	snprintf(s, sizeof(s), "%s   %s", si.released, ent[playing].name);
+	txt(8, y, FONT_SMALLL, s, BLACK);
+	y += 30;
+	time_line(y, si.played_ms, (uint32_t)sid_limit_s * 1000, sid_limit_s > 0);
+	y += 46;
+	snprintf(s, sizeof(s), "Tune %d of %d    %s%s%s", si.subtune, si.subtunes,
+		 si.chips > 1 ? (si.chips == 2 ? "2 x " : "3 x ") : "", si.model == 8580 ? "8580" : "6581",
+		 si.rsid ? "   RSID" : "");
+	txt(8, y, FONT_TEXTL, s, BLACK);
+	y += 22;
+	if (sid_limit_s)
+		snprintf(s, sizeof(s), "Next tune after %d:%02d  (L: 2 / 3 / 5 min / never)", sid_limit_s / 60,
+			 sid_limit_s % 60);
+	else
+		snprintf(s, sizeof(s), "Plays until you move on  (L: 2 / 3 / 5 min / never)");
+	txt(8, y, FONT_SMALLL, s, BLACK);
+	if (si.rsid) {
+		y += 18;
+		txt(8, y, FONT_SMALLL, "RSID tunes need a fuller C64: some will not play.", BLACK);
+	}
+
+	audio_panel(FOOT_Y);
+	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Space pause  Left/Right tune  Up/Down file", BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  L play time  Esc list (keeps playing)", BLACK);
+}
+
+static void draw_play(void)
+{
+	if (play_type == T_SID)
+		draw_play_sid();
+	else
+		draw_play_mod();
 }
 
 static void draw(void)
@@ -291,8 +349,8 @@ static void stop_all(void)
 	tone_mode = 0;
 	paused = 0;
 	playing = -1;
-	free(mod_data);
-	mod_data = NULL;
+	free(file_data);
+	file_data = NULL;
 }
 
 static void start_tone(int key)
@@ -315,23 +373,29 @@ static void start_tone(int key)
 	audio_set_source(tone_render, &tone);
 }
 
-/* load and play entry i (a .MOD); 0 ok */
+static audio_source_t play_source(void)
+{
+	return play_type == T_SID ? sidplay_render : modplay_render;
+}
+
+/* load and play entry i (a .MOD or .SID); 0 ok */
 static int play_entry(int i)
 {
 	entry_t *e = &ent[i];
 	fat_file_t f;
 	char path[128];
+	uint32_t max = e->type == T_SID ? MAX_SID : MAX_MOD;
 	int r;
 
 	stop_all();
-	if (e->type != T_MOD) {
+	if (e->type != T_MOD && e->type != T_SID) {
 		snprintf(status, sizeof(status), "%s: %s playback is not in this build yet", e->name,
 			 type_tag[e->type]);
 		return -1;
 	}
-	if (e->size > MAX_MOD) {
-		snprintf(status, sizeof(status), "%s: too big (%lu KB, %u KB at most)", e->name,
-			 (unsigned long)(e->size / 1024), MAX_MOD / 1024);
+	if (e->size > max) {
+		snprintf(status, sizeof(status), "%s: too big (%lu KB, %lu KB at most)", e->name,
+			 (unsigned long)(e->size / 1024), (unsigned long)(max / 1024));
 		return -1;
 	}
 	snprintf(status, sizeof(status), "Loading %s...", e->name);
@@ -343,27 +407,32 @@ static int play_entry(int i)
 		snprintf(status, sizeof(status), "%s: cannot open", e->name);
 		return -1;
 	}
-	mod_data = malloc(f.size ? f.size : 1);
-	if (!mod_data) {
+	file_data = malloc(f.size ? f.size : 1);
+	if (!file_data) {
 		fat_close(&f);
 		snprintf(status, sizeof(status), "%s: not enough memory", e->name);
 		return -1;
 	}
-	r = fat_read(&vol, &f, 0, mod_data, f.size);
+	r = fat_read(&vol, &f, 0, file_data, f.size);
 	fat_close(&f);
 	if (r < 0) {
 		stop_all();
 		snprintf(status, sizeof(status), "%s: read error", e->name);
 		return -1;
 	}
-	if (modplay_open(mod_data, f.size, audio_rate()) < 0) {
+	if (e->type == T_SID)
+		r = sidplay_open(file_data, f.size, audio_rate(), 0);
+	else
+		r = modplay_open(file_data, f.size, audio_rate());
+	if (r < 0) {
 		stop_all();
-		snprintf(status, sizeof(status), "%s: not a module micromod knows", e->name);
+		snprintf(status, sizeof(status), "%s: not a %s file it can play", e->name, type_tag[e->type]);
 		return -1;
 	}
+	play_type = e->type;
 	playing = i;
 	status[0] = 0;
-	audio_set_source(modplay_render, NULL);
+	audio_set_source(play_source(), NULL);
 	return 0;
 }
 
@@ -373,7 +442,7 @@ static int find_track(int i, int step)
 {
 	int k;
 	for (k = i + step; k >= 0 && k < nent; k += step)
-		if (ent[k].type == T_MOD)
+		if (ent[k].type == T_MOD || ent[k].type == T_SID)
 			return k;
 	return -1;
 }
@@ -396,19 +465,26 @@ static void pause_toggle(void)
 	if (playing < 0)
 		return;
 	paused = !paused;
-	audio_set_source(paused ? NULL : modplay_render, NULL);
+	audio_set_source(paused ? NULL : play_source(), NULL);
 }
 
+/* MOD: position in the song; SID: subtune */
 static void move_position(int step)
 {
-	modplay_info_t mi;
 	if (playing < 0)
 		return;
-	modplay_info(&mi);
 	audio_set_source(NULL, NULL);
-	modplay_set_position(mi.seq_pos + step);
+	if (play_type == T_SID) {
+		sidplay_info_t si;
+		sidplay_info(&si);
+		sidplay_subtune(si.subtune + step);
+	} else {
+		modplay_info_t mi;
+		modplay_info(&mi);
+		modplay_set_position(mi.seq_pos + step);
+	}
 	if (!paused)
-		audio_set_source(modplay_render, NULL);
+		audio_set_source(play_source(), NULL);
 }
 
 static void enter(void)
@@ -467,6 +543,9 @@ static void key_play(int code)
 		modplay_set_blend(b == 0 ? 25 : b == 25 ? 50 : 0);
 		break;
 	}
+	case 'l': case 'L':	/* SID play time before the next tune */
+		sid_limit_s = sid_limit_s == 120 ? 180 : sid_limit_s == 180 ? 300 : sid_limit_s == 300 ? 0 : 120;
+		break;
 	case '0': stop_all(); screen = S_LIST; strcpy(status, "Stopped"); break;
 	}
 }
@@ -540,10 +619,26 @@ int main(void)
 		}
 		/* end of the song: on to the next one, or stop */
 		if (playing >= 0 && !paused) {
-			modplay_info_t mi;
-			modplay_info(&mi);
-			if (mi.ended) {
-				int k = find_track(playing, 1);
+			int ended = 0, k;
+			if (play_type == T_SID) {
+				sidplay_info_t si;
+				sidplay_info(&si);
+				if (sid_limit_s && si.played_ms >= (uint32_t)sid_limit_s * 1000) {
+					if (si.subtune < si.subtunes) {	/* the next tune in the file */
+						audio_set_source(NULL, NULL);
+						sidplay_subtune(si.subtune + 1);
+						audio_set_source(sidplay_render, NULL);
+					} else {
+						ended = 1;
+					}
+				}
+			} else {
+				modplay_info_t mi;
+				modplay_info(&mi);
+				ended = mi.ended;
+			}
+			if (ended) {
+				k = find_track(playing, 1);
 				if (k < 0) {
 					stop_all();
 					screen = S_LIST;

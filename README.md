@@ -5,10 +5,17 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.1.0 (28 Nov 2026): .MOD playback. SID and MIDI come later.
+Version 0.2.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## Changes
 
+* 0.2.0: .SID playback (Hermit's cSID-light: 6510 CPU and SID
+  emulation, 6581 and 8580, 2SID and 3SID tunes in mono). Subtunes
+  with Left/Right; a SID has no end, so after a set time (3 minutes;
+  L for 2, 3, 5 minutes or never) it goes on to the next subtune, then
+  the next file. cSID changed to single precision maths with its
+  waveform and filter curves in tables (checked against the original:
+  the same sound to within rounding). `host/smwav` plays .SID too.
 * 0.1.0: .MOD playback (micromod: ProTracker and compatible, 4 to 32
   channels) from the card, up to 400 KB a module (it is loaded into
   RAM). Now-playing screen: title, time and length, progress bar,
@@ -36,7 +43,7 @@ Keys:
 | Key | Does |
 |---|---|
 | Up / Down, PgUp / PgDn, Home / End | move in the list |
-| Enter | open a folder, or play the file |
+| Enter | open a folder, or play the file (.MOD, .SID) |
 | Esc or Backspace | up a folder |
 | P | back to the now-playing screen |
 | + / - | volume (starts at 8 of 32, 16 = unchanged) |
@@ -51,14 +58,19 @@ On the now-playing screen:
 | Key | Does |
 |---|---|
 | Space | pause / go on |
-| Left / Right | previous / next position in the song |
+| Left / Right | MOD: previous / next position in the song; SID: previous / next tune |
 | Up / Down | previous / next file in the folder |
-| S | stereo blend: hard (Amiga) left/right, soft (25%), mono |
+| S | MOD: stereo blend: hard (Amiga) left/right, soft (25%), mono |
+| L | SID: play time before the next tune: 2, 3, 5 minutes, never |
 | 0 | stop |
 | Esc | back to the list (it keeps playing; `>>` marks it) |
 | + / - | volume |
 
-Modules bigger than about 400 KB do not fit in RAM yet (the PicoCalc's
+SID tunes: PSID files play; RSID files (which expect a whole C64 with
+its interrupts) often do not. The High Voltage SID Collection
+(hvsc.c64.org) has some 60,000 tunes; rename to 8.3 for now.
+
+Modules bigger than about 320 KB do not fit in RAM yet (the PicoCalc's
 8 MB PSRAM may be used for them later). Free test modules: the `songs`
 folder of github.com/martincameron/micromod (Strange.mod and
 TestModFive.mod fit; rename to 8.3).
@@ -87,32 +99,35 @@ Needs the Pico SDK 2.x and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.1.0.uf2
+    cp build-pico/simimod.uf2 simimod-0.2.0.uf2
 
 PC test (any Linux with gcc):
 
     make -C host
     host/smwav SONG.MOD out.wav          # whole song, 32 kHz
     host/smwav SONG.MOD out.wav 32000 30 # first 30 s
+    host/smwav TUNE.SID out.wav 32000 60 2  # 60 s of subtune 2
 
 ## Layout
 
 * `pico/`: the PicoCalc side: `main.c` (the app), `audio.c` (PWM + DMA
   sound), and from PicoWikiGuide `lcd.c`, `kbd.c`, `sd.c`.
 * `src/`: code that does not touch the hardware: `modplay.c` (.MOD
-  playback), `tone.c` (test tones),
+  playback), `sidplay.c` (.SID playback), `tone.c` (test tones),
   and from PicoWikiGuide the FAT32 reader, block cache, fonts and
   drawing.
 * `fonts/`: the built-in fonts (from PicoWikiGuide).
 * `third_party/micromod/`: Martin Cameron's micromod (BSD licence, see
   its `LICENCE.txt`), with a small addition for the position shown.
+* `third_party/csid/`: Hermit's cSID-light (see its `README.txt`).
+* `tools/mkcsidwf.c`: makes cSID's waveform tables.
 * `host/`: PC test programs.
 
 ## Next
 
-1. SID (cSID or TinySID), then MIDI (TinySoundFont with a small
-   SoundFont in flash).
-2. Long file names, big modules in PSRAM, pattern view, play a whole folder, screen off while
+1. MIDI (TinySoundFont with a small SoundFont in flash).
+2. A MOD editor.
+3. Long file names, big modules in PSRAM, pattern view, play a whole folder, screen off while
    playing, battery switch-off.
 
 ## Licence
