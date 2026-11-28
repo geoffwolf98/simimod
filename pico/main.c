@@ -2,7 +2,7 @@
  * simimod - music player for the ClockworkPi PicoCalc (Pico 2 / 2 W)
  *
  * The file list of the SD card's SIMIMOD folder (folders, .MOD, .SID,
- * .MID), .MOD and .SID playback with a now-playing screen, test tones.
+ * .MID, .S3M, .XM, .IT), playback with a now-playing screen, test tones.
  * Licence: 0BSD (see COPYING).
  */
 #include <stdio.h>
@@ -29,6 +29,7 @@
 #include "audio.h"
 #include "tone.h"
 #include "modplay.h"
+#include "xmplay.h"
 #include "sidplay.h"
 #include "md5.h"
 #include "songlen.h"
@@ -41,6 +42,8 @@
 #define MAX_SID    (0x7e + 65536u)
 #define MAX_MID    (256u * 1024u)
 #define FLASH_MOD_MIN (300u * 1024u)	/* modules bigger than this play from flash */
+#define MAX_XM     (256u * 1024u)	/* S3M/XM/IT read into RAM, then expanded */
+#define FLASH_XM_MIN (128u * 1024u)	/* bigger ones are expanded straight from flash */
 #define FTP_OFF_MS (10u * 60000u)	/* FTP mode: no key and no FTP activity this long */
 
 /* what the shared code expects from a platform */
@@ -55,7 +58,7 @@ void zw_log(const char *fmt, ...) { (void)fmt; }
 
 /* ------------------------------------------------------------------ */
 
-enum { T_DIR, T_MOD, T_SID, T_MID };
+enum { T_DIR, T_MOD, T_SID, T_MID, T_XM };
 typedef struct entry {
 	char *name;		/* UTF-8, long name (heap) */
 	uint8_t type;
@@ -83,7 +86,7 @@ enum { S_LIST, S_PLAY };
 static int screen = S_LIST;
 static uint8_t *file_data;		/* the file playing (heap) */
 static int mod_in_flash;		/* the module playing is in flash */
-static int play_type;			/* T_MOD, T_SID or T_MID */
+static int play_type;			/* T_MOD, T_SID, T_MID or T_XM */
 uint32_t last_key_ms;		/* for the idle switch-off */
 static char font_note[64];		/* which SoundFont MIDI uses */
 extern const uint8_t basicfont[];
@@ -93,7 +96,19 @@ static char lens_note[48];		/* what the song length lookup found */
 static int playing = -1;		/* entry playing, -1 none */
 static int paused;
 
-static const char *type_tag[] = { "DIR", "MOD", "SID", "MID" };
+static const char *type_tag[] = { "DIR", "MOD", "SID", "MID", "XM" };
+
+/* the list's tag: S3M, XM and IT share a type */
+static const char *tag_of(const entry_t *e)
+{
+	if (e->type == T_XM) {
+		const char *d = strrchr(e->name, '.');
+		return d && !strcasecmp(d, ".IT") ? "IT" : d && !strcasecmp(d, ".S3M") ? "S3M" : "XM";
+	}
+	return type_tag[e->type];
+}
+
+static int playable(int t) { return t == T_MOD || t == T_SID || t == T_MID || t == T_XM; }
 
 /* free heap: total and (roughly) the largest block, by trying */
 #include <malloc.h>
@@ -173,8 +188,10 @@ static void settings_load(void)
 			audio_set_volume(v);
 		else if (sscanf(p, "sid_limit=%d", &v) == 1 && (v == 0 || v == 300 || v == 600 || v == 1200))
 			sid_limit_s = v;
-		else if (sscanf(p, "mod_blend=%d", &v) == 1)
+		else if (sscanf(p, "mod_blend=%d", &v) == 1) {
 			modplay_set_blend(v);
+			xmplay_set_blend(v);
+		}
 		else if (!strncmp(p, "soundfont=", 10)) {
 			size_t k = 0;
 			p += 10;
@@ -215,6 +232,8 @@ static int ext_type(const char *n)
 		return T_SID;
 	if (!strcasecmp(d, ".MID") || !strcasecmp(d, ".MIDI"))
 		return T_MID;
+	if (!strcasecmp(d, ".XM") || !strcasecmp(d, ".IT") || !strcasecmp(d, ".S3M"))
+		return T_XM;
 	return -1;
 }
 
@@ -359,6 +378,37 @@ static void draw_play_mod(void)
 	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  S stereo  Esc list (keeps playing)", BLACK);
 }
 
+static void draw_play_xm(void)
+{
+	char s[160];
+	xmplay_info_t xi;
+	int y = TOP_H + 26;
+
+	xmplay_info(&xi);
+	txt_fit(8, y, FONT_TITLEL, xi.title[0] ? xi.title : ent[playing].name, SCREEN_W - 16, BLACK);
+	y += 22;
+	snprintf(s, sizeof(s), "%s, %d channels%s   %s", tag_of(&ent[playing]), xi.channels,
+		 mod_in_flash ? ", from flash" : "", ent[playing].name);
+	txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
+	y += 16;
+	txt_fit(8, y, FONT_SMALLL, xi.format, SCREEN_W - 16, BLACK);
+	y += 18;
+	time_line(y, xi.played_ms, xi.length_ms, 1);
+	y += 46;
+	snprintf(s, sizeof(s), "Position %d of %d    Row %d", xi.seq_pos + 1, xi.seq_len, xi.row);
+	txt(8, y, FONT_TEXTL, s, BLACK);
+	y += 22;
+	snprintf(s, sizeof(s), "Voices %d    Stereo blend %d%%  (S)", xi.voices, modplay_blend());
+	txt(8, y, FONT_SMALLL, s, BLACK);
+	y += 18;
+	txt(8, y, FONT_SMALLL, "At the end it goes on to the next file.", BLACK);
+
+	audio_panel(FOOT_Y);
+	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Space pause  Left/Right position  Up/Down file", BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  S stereo  Esc list (keeps playing)", BLACK);
+}
+
 /* the playing SID tune's length from Songlengths, or 0 */
 static uint32_t sid_known_len(int subtune)
 {
@@ -447,6 +497,8 @@ static void draw_play(void)
 		draw_play_sid();
 	else if (play_type == T_MID)
 		draw_play_mid();
+	else if (play_type == T_XM)
+		draw_play_xm();
 	else
 		draw_play_mod();
 }
@@ -471,7 +523,7 @@ void draw(void)
 	} else if (!nent) {
 		snprintf(s, sizeof(s), "Nothing to play in /%s", dir);
 		txt(8, y + 16, FONT_TEXTL, s, BLACK);
-		txt(8, y + 36, FONT_SMALLL, "Put .MOD, .SID or .MID files there (8.3 names).", BLACK);
+		txt(8, y + 36, FONT_SMALLL, "Put .MOD .S3M .XM .IT .SID or .MID files there.", BLACK);
 	}
 	for (i = 0; i < LIST_N && top + i < nent; ++i) {
 		const entry_t *e = &ent[top + i];
@@ -480,7 +532,7 @@ void draw(void)
 			gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, 0, ry, SCREEN_W, ROW_H, BLACK);
 			c = WHITE;
 		}
-		txt(8, ry + 15, FONT_SMALLL, top + i == playing ? (paused ? "||" : ">>") : type_tag[e->type], c);
+		txt(8, ry + 15, FONT_SMALLL, top + i == playing ? (paused ? "||" : ">>") : tag_of(e), c);
 		snprintf(s, sizeof(s), "%s%s", e->name, e->type == T_DIR ? "/" : "");
 		txt_fit(44, ry + 15, FONT_TEXTL, s, SCREEN_W - 44 - (e->type == T_DIR ? 8 : 60), c);
 		if (e->type != T_DIR) {
@@ -732,6 +784,7 @@ void stop_all(void)
 	playing = -1;
 	sidplay_close();
 	midiplay_close();
+	xmplay_close();
 	free(file_data);
 	file_data = NULL;
 }
@@ -758,7 +811,8 @@ static void start_tone(int key)
 
 static audio_source_t play_source(void)
 {
-	return play_type == T_SID ? sidplay_render : play_type == T_MID ? midiplay_render : modplay_render;
+	return play_type == T_SID ? sidplay_render : play_type == T_MID ? midiplay_render :
+	       play_type == T_XM ? xmplay_render : modplay_render;
 }
 
 /* ---- the SoundFont for MIDI ---- */
@@ -867,12 +921,55 @@ static const uint8_t *mod_flash(const char *path, const entry_t *e, uint32_t *le
 	return p;
 }
 
+/* ---- libxmp's loaders on a bigger stack ----
+ * They need about 2.5 KB more than the 4 KB main stack can spare (the
+ * stack is all of SCRATCH_Y), so xmplay_open runs on a 12 KB block from
+ * the heap, given back afterwards.  MSPLIM is cleared meanwhile in case
+ * anything set it. */
+#define XM_STACK (12u * 1024u)
+static const uint8_t *xo_data;
+static uint32_t xo_len;
+static int xo_result;
+
+static void xo_call(void)
+{
+	xo_result = xmplay_open(xo_data, xo_len, audio_rate());
+}
+
+static void __attribute__((noinline)) run_on_stack(void (*fn)(void), uint8_t *top)
+{
+	__asm volatile(
+		"mrs r5, msplim\n"
+		"movs r6, #0\n"
+		"msr msplim, r6\n"
+		"mov r4, sp\n"
+		"mov sp, %1\n"
+		"blx %0\n"
+		"mov sp, r4\n"
+		"msr msplim, r5\n"
+		: : "r"(fn), "r"(top)
+		: "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r12", "lr", "memory", "cc");
+}
+
+static int xm_open(const uint8_t *data, uint32_t len)
+{
+	uint8_t *st = malloc(XM_STACK);
+	if (!st)
+		return ZW_ENOMEM;
+	xo_data = data;
+	xo_len = len;
+	run_on_stack(xo_call, (uint8_t *)(((uintptr_t)st + XM_STACK) & ~(uintptr_t)7));
+	free(st);
+	return xo_result;
+}
+
 /* load and play entry i (a .MOD or .SID); 0 ok */
 static int play_entry(int i)
 {
 	entry_t *e = &ent[i];
 	static char path[300];
-	uint32_t size, max = e->type == T_SID ? MAX_SID : e->type == T_MID ? MAX_MID : MAX_MOD;
+	uint32_t size, max = e->type == T_SID ? MAX_SID : e->type == T_MID ? MAX_MID :
+			     e->type == T_XM ? MAX_XM : MAX_MOD;
 	uint32_t fmax = flashslot_max(FLASH_MODULE);
 	int r;
 
@@ -880,7 +977,7 @@ static int play_entry(int i)
 	mod_in_flash = 0;
 	if (e->type == T_DIR)
 		return -1;
-	if (e->type == T_MOD && fmax > max)
+	if ((e->type == T_MOD || e->type == T_XM) && fmax > max)
 		max = fmax;	/* big ones play from flash */
 	if (e->size > max) {
 		snprintf(status, sizeof(status), "%s: too big (%lu KB, %lu KB at most)", e->name,
@@ -909,6 +1006,31 @@ static int play_entry(int i)
 		audio_set_source(modplay_render, NULL);
 		return 0;
 	}
+	if (e->type == T_XM && (e->size > FLASH_XM_MIN || e->size > MAX_XM) && fmax >= e->size) {
+		/* a big S3M/XM/IT: libxmp expands it from flash, so the file
+		 * itself takes no RAM */
+		const uint8_t *fp = mod_flash(path, e, &size);
+		if (!fp) {
+			snprintf(status, sizeof(status), "%s: could not put it in flash", e->name);
+			return -1;
+		}
+		malloc_trim(0);
+		r = xm_open(fp, size);
+		if (r < 0) {
+			uint32_t fr, big;
+			xmplay_close();
+			heap_free(&fr, &big);
+			snprintf(status, sizeof(status), r == ZW_ENOMEM ? "%s: not enough memory (%lu KB free)" :
+				 "%s: not a module it can play", e->name, (unsigned long)(fr / 1024));
+			return -1;
+		}
+		mod_in_flash = 1;
+		play_type = T_XM;
+		playing = i;
+		status[0] = 0;
+		audio_set_source(xmplay_render, NULL);
+		return 0;
+	}
 	r = store_read_alloc(path, max, &file_data, &size);
 	if (r == ZW_ENOMEM) {	/* give the heap's free space back together, and try once more */
 		malloc_trim(0);
@@ -934,12 +1056,16 @@ static int play_entry(int i)
 		uint32_t flen;
 		const uint8_t *fnt = midi_font(&flen);
 		r = midiplay_open(file_data, size, fnt, flen, audio_rate());
+	} else if (e->type == T_XM) {
+		r = xm_open(file_data, size);
+		free(file_data);	/* libxmp keeps what it needs */
+		file_data = NULL;
 	} else
 		r = modplay_open(file_data, size, audio_rate());
 	if (r < 0) {
 		stop_all();
 		snprintf(status, sizeof(status), r == ZW_ENOMEM ? "%s: not enough memory" : "%s: not a %s file it can play",
-			 e->name, type_tag[e->type]);
+			 e->name, tag_of(e));
 		return -1;
 	}
 	play_type = e->type;
@@ -955,7 +1081,7 @@ static int find_track(int i, int step)
 {
 	int k;
 	for (k = i + step; k >= 0 && k < nent; k += step)
-		if (ent[k].type == T_MOD || ent[k].type == T_SID || ent[k].type == T_MID)
+		if (playable(ent[k].type))
 			return k;
 	return -1;
 }
@@ -1070,6 +1196,11 @@ static void move_position(int step)
 			to = mi.length_ms > 1000 ? mi.length_ms - 1000 : 0;
 		audio_set_source(NULL, NULL);
 		midiplay_seek(to);
+	} else if (play_type == T_XM) {
+		xmplay_info_t xi;
+		xmplay_info(&xi);
+		audio_set_source(NULL, NULL);
+		xmplay_set_position(xi.seq_pos + step);
 	} else {
 		modplay_info_t mi;
 		modplay_info(&mi);
@@ -1240,6 +1371,7 @@ static void key_play(int code)
 	case 's': case 'S': {
 		int b = modplay_blend();
 		modplay_set_blend(b == 0 ? 25 : b == 25 ? 50 : 0);
+		xmplay_set_blend(modplay_blend());
 		settings_touch();
 		break;
 	}
@@ -1369,6 +1501,10 @@ int main(void)
 				midiplay_info_t mi;
 				midiplay_info(&mi);
 				ended = mi.ended;
+			} else if (play_type == T_XM) {
+				xmplay_info_t xi;
+				xmplay_info(&xi);
+				ended = xi.ended;
 			} else {
 				modplay_info_t mi;
 				modplay_info(&mi);

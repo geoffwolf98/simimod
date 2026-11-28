@@ -16,7 +16,10 @@ set(CMAKE_C_STANDARD 11)
 pico_sdk_init()
 
 set(TOP ${CMAKE_CURRENT_LIST_DIR}/..)
-include_directories(${TOP}/src ${TOP}/fonts ${TOP}/third_party/micromod ${TOP}/third_party/csid ${TOP}/third_party/fatfs ${TOP}/third_party/tsf ${CMAKE_CURRENT_LIST_DIR})
+include_directories(${TOP}/src ${TOP}/fonts ${TOP}/third_party/micromod ${TOP}/third_party/csid ${TOP}/third_party/fatfs ${TOP}/third_party/tsf ${TOP}/third_party/libxmp-lite/include ${CMAKE_CURRENT_LIST_DIR})
+
+# libxmp-lite (S3M, XM, IT): the lite-*.c files each include one source
+file(GLOB XMP_SRC ${TOP}/third_party/libxmp-lite/src/lite/lite-*.c)
 
 
 add_executable(simimod
@@ -28,8 +31,10 @@ add_executable(simimod
 	${TOP}/src/tone.c ${TOP}/src/modplay.c ${TOP}/third_party/micromod/micromod.c
 	${TOP}/src/sidplay.c ${TOP}/third_party/csid/csid.c ${TOP}/src/md5.c ${TOP}/src/songlen.c
 	${TOP}/src/font.c ${TOP}/src/inflate.c ${TOP}/src/gfx.c
+	${TOP}/src/xmplay.c ${XMP_SRC}
 	${TOP}/src/overlay.c ${TOP}/src/present.c ${TOP}/fonts/fonts.c)
-target_compile_definitions(simimod PRIVATE PICO_STACK_SIZE=0x1000 PICO_CORE1_STACK_SIZE=0x1000 PICO_MALLOC_PANIC=0)
+target_compile_definitions(simimod PRIVATE PICO_STACK_SIZE=0x1000 PICO_CORE1_STACK_SIZE=0x1000 PICO_MALLOC_PANIC=0 LIBXMP_STATIC)
+# core 0's stack is 4 KB (all of SCRATCH_Y): libxmp's loaders run on a bigger one (main.c)
 target_link_libraries(simimod pico_stdlib pico_multicore pico_flash pico_cyw43_arch_lwip_poll hardware_spi hardware_i2c hardware_pwm
 	hardware_dma hardware_watchdog)
 pico_enable_stdio_usb(simimod 0)
@@ -40,3 +45,5 @@ set_source_files_properties(main.c audio.c ${TOP}/src/tone.c ${TOP}/src/modplay.
 set_source_files_properties(${TOP}/third_party/csid/csid.c PROPERTIES COMPILE_OPTIONS "-fsingle-precision-constant;-w")
 # TinySoundFont (inside midiplay.c): its own style of C
 set_source_files_properties(${TOP}/src/midiplay.c PROPERTIES COMPILE_OPTIONS "-w")
+# libxmp-lite: its own style of C
+set_source_files_properties(${XMP_SRC} PROPERTIES COMPILE_DEFINITIONS "LIBXMP_CORE_PLAYER" COMPILE_OPTIONS "-w")

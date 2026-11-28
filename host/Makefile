@@ -1,13 +1,15 @@
 # PC tests: make -C host
 CFLAGS ?= -O2 -Wall -Wextra
 TOP = ..
-INC = -I$(TOP)/src -I$(TOP)/third_party/micromod -I$(TOP)/third_party/csid -I$(TOP)/third_party/fatfs -I$(TOP)/third_party/tsf
-SRC = smwav.c $(TOP)/src/modplay.c $(TOP)/third_party/micromod/micromod.c $(TOP)/src/sidplay.c $(TOP)/src/midiplay.c $(TOP)/src/basicfont.c
+INC = -I$(TOP)/src -I$(TOP)/third_party/micromod -I$(TOP)/third_party/csid -I$(TOP)/third_party/fatfs -I$(TOP)/third_party/tsf -I$(TOP)/third_party/libxmp-lite/include
+XMP = $(wildcard $(TOP)/third_party/libxmp-lite/src/lite/lite-*.c)
+SRC = smwav.c $(TOP)/src/modplay.c $(TOP)/third_party/micromod/micromod.c $(TOP)/src/sidplay.c $(TOP)/src/midiplay.c $(TOP)/src/basicfont.c $(TOP)/src/xmplay.c
 smwav: $(SRC) $(TOP)/third_party/csid/csid.c
 	$(CC) $(CFLAGS) $(INC) -c -fsingle-precision-constant -w -o csid.o $(TOP)/third_party/csid/csid.c
-	$(CC) $(CFLAGS) $(INC) -o $@ $(SRC) csid.o -lm
+	$(CC) $(CFLAGS) -w -DLIBXMP_CORE_PLAYER -DLIBXMP_STATIC -I$(TOP)/third_party/libxmp-lite/include -c $(XMP)
+	$(CC) $(CFLAGS) $(INC) -DLIBXMP_STATIC -o $@ $(SRC) csid.o lite-*.o -lm
 clean:
-	rm -f smwav csid.o fstest ftptest
+	rm -f smwav csid.o lite-*.o fstest ftptest
 
 FATFS = $(TOP)/third_party/fatfs/ff.c $(TOP)/third_party/fatfs/ffsystem.c $(TOP)/third_party/fatfs/ffunicode.c
 fstest: fstest.c diskio_img.c $(TOP)/src/store.c $(TOP)/src/lencache.c $(TOP)/src/songlen.c $(TOP)/src/md5.c $(FATFS)

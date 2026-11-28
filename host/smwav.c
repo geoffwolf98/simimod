@@ -4,6 +4,7 @@
  *
  *   make -C host && host/smwav SONG.MOD out.wav [rate] [seconds]
  *                   host/smwav TUNE.SID out.wav [rate] [seconds] [subtune]
+ *                   host/smwav SONG.XM out.wav [rate] [seconds]   (.XM .IT .S3M)
  *                   host/smwav SONG.MID out.wav [rate] [seconds] [font.sf2]
  * (a SID has no end: 60 s unless seconds is given)
  * Licence: 0BSD (see COPYING).
@@ -16,6 +17,8 @@
 #include "modplay.h"
 #include "sidplay.h"
 #include "midiplay.h"
+#include "xmplay.h"
+#include <malloc.h>
 
 static void wr32(FILE *f, uint32_t v) { fputc(v, f); fputc(v >> 8, f); fputc(v >> 16, f); fputc(v >> 24, f); }
 static void wr16(FILE *f, uint16_t v) { fputc(v, f); fputc(v >> 8, f); }
@@ -28,7 +31,7 @@ int main(int argc, char **argv)
 	uint32_t rate = 32000, secs = 0, frames = 0, n, peak = 0;
 	int16_t buf[512 * 2];
 	modplay_info_t mi;
-	int is_sid, is_mid;
+	int is_sid, is_mid, is_xm;
 	uint8_t *fontdata = NULL;
 
 	memset(&mi, 0, sizeof(mi));
@@ -48,8 +51,23 @@ int main(int argc, char **argv)
 		const char *dot = strrchr(argv[1], '.');
 		is_sid = dot && !strcasecmp(dot, ".sid");
 		is_mid = dot && (!strcasecmp(dot, ".mid") || !strcasecmp(dot, ".midi"));
+		is_xm = dot && (!strcasecmp(dot, ".xm") || !strcasecmp(dot, ".it") || !strcasecmp(dot, ".s3m"));
 	}
-	if (is_mid) {
+	if (is_xm) {
+		xmplay_info_t xi;
+		size_t h0 = mallinfo2().uordblks;
+		int r = xmplay_open(data, (uint32_t)len, rate);
+		if (r < 0) {
+			fprintf(stderr, "%s: cannot play (%d)\n", argv[1], r);
+			return 1;
+		}
+		free(data);	/* as on the PicoCalc: libxmp has its own copy */
+		data = NULL;
+		xmplay_info(&xi);
+		printf("%s \"%s\", %d channels, %d positions, %lu.%03lu s, heap %lu KB for a %ld KB file\n",
+		       xi.format, xi.title, xi.channels, xi.seq_len, (unsigned long)(xi.length_ms / 1000),
+		       (unsigned long)(xi.length_ms % 1000), (unsigned long)((mallinfo2().uordblks - h0) / 1024), len / 1024);
+	} else if (is_mid) {
 		extern const uint8_t basicfont[];
 		extern const uint32_t basicfont_len;
 		const uint8_t *fp = basicfont;
@@ -97,7 +115,9 @@ int main(int argc, char **argv)
 	wr32(f, 16); wr16(f, 1); wr16(f, 2); wr32(f, rate); wr32(f, rate * 4); wr16(f, 4); wr16(f, 16);
 	fwrite("data\0\0\0\0", 1, 8, f);
 	for (;;) {
-		if (is_mid)
+		if (is_xm)
+			xmplay_render(NULL, buf, 512);
+		else if (is_mid)
 			midiplay_render(NULL, buf, 512);
 		else if (is_sid)
 			sidplay_render(NULL, buf, 512);
@@ -109,7 +129,14 @@ int main(int argc, char **argv)
 			wr16(f, (uint16_t)buf[n]);
 		}
 		frames += 512;
-		if (is_mid) {
+		if (is_xm) {
+			xmplay_info_t xi;
+			xmplay_info(&xi);
+			mi.ended = xi.ended;
+			mi.seq_pos = xi.seq_pos;
+			mi.row = xi.row;
+			mi.played_ms = xi.played_ms;
+		} else if (is_mid) {
 			midiplay_info_t mf;
 			midiplay_info(&mf);
 			mi.ended = mf.ended;

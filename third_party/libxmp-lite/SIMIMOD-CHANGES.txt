@@ -1,0 +1,21 @@
+libxmp-lite in simimod
+======================
+
+From libxmp 4.7.4 (https://github.com/libxmp/libxmp), the files the
+"lite" build uses (src/lite/lite-*.c and what they include), under the
+MIT licence in LICENSE.  The libxmp authors: Claudio Matsuoka,
+Hipolito Carraro Jr and the contributors listed in libxmp's docs.
+
+Changed for simimod (each place is marked "simimod"):
+
+* src/mixer.c: the mixing buffers are sized for the slowest tempo at
+  the normal tempo factor, not twice it with a 49170 Hz minimum
+  (48 KB instead of 147 KB at 32 kHz).  simimod never changes the
+  tempo factor.
+* src/loaders/common.c, loader.h, src/load.c, and the S3M, XM and IT
+  loaders: identical tracks are kept once and shared
+  (libxmp_share_tracks), so empty channels and repeated parts take no
+  RAM.  Output was checked to be the same, bit for bit, as unchanged
+  libxmp-lite on 153 test modules.
+
+Not included: win32.c, and everything outside the lite build.

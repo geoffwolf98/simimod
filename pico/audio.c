@@ -224,4 +224,16 @@ void audio_levels(int *l, int *r)
 }
 
 uint32_t audio_underruns(void) { return underruns; }
+void audio_clear_underruns(void) { underruns = 0; }
+
+void audio_quiet(void)
+{
+	int i;
+	audio_set_source(NULL, NULL);
+	/* both buffers to the mid level, so if core 1 is held (flash being
+	 * written) the DMA repeats silence, not the last bit of music */
+	for (i = 0; i < AUDIO_FRAMES; ++i)
+		buf[0][i] = buf[1][i] = (PWM_MID << 16) | PWM_MID;
+	peak_l = peak_r = 0;
+}
 int audio_load(void) { return load_pc; }

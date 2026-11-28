@@ -1,14 +1,28 @@
 # simimod
 
 A music player for the ClockworkPi PicoCalc with a Raspberry Pi Pico 2
-or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
-(.MID) from the SD card. Its screen, keyboard and SD card code comes
+or 2 W: tracker modules (.MOD, .S3M, .XM, .IT), C64 SID tunes (.SID)
+and MIDI files (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.8.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
+Version 0.9.0 (28 Nov 2026).
 
 ## Changes
 
+* 0.9.0: .S3M (Scream Tracker 3), .XM (FastTracker 2) and .IT
+  (Impulse Tracker) play through libxmp-lite, up to 64 channels.
+  Files up to 128 KB are read into RAM; bigger ones (up to about
+  1.2 MB) go into spare flash first, like big .MODs, and libxmp reads
+  them from there. libxmp unpacks a module's patterns (8 bytes a note)
+  and IT's compressed samples into RAM, so what fits depends on the
+  module: simimod's change to libxmp keeps identical tracks once, so
+  empty channels cost nothing. Now-playing screen with the format,
+  position, row and voices in use; Left/Right moves by position, S
+  sets the stereo blend as for .MOD. libxmp's loaders run on a
+  12 KB stack borrowed from the heap while a module loads.
+* 0.8.1: no noise while a module or SoundFont is copied into flash (the
+  sound buffers are made silent first), and the copy no longer adds to
+  the clicks count.
 * 0.8.0: modules bigger than 300 KB (up to about 1.2 MB) play from
   spare flash instead of RAM: copied in the first time (with a
   progress bar; Esc stops), and the last one is kept there, so playing
@@ -101,7 +115,7 @@ Version 0.8.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## On the PicoCalc
 
-1. Put .MOD, .SID and .MID files in a folder `SIMIMOD` in the top of
+1. Put .MOD, .S3M, .XM, .IT, .SID and .MID files in a folder `SIMIMOD` in the top of
    the SD card (FAT32 or exFAT; folders inside it and long names are
    fine). simimod makes the folder if it is not there.
 2. Copy `simimod-VERSION.uf2` into the card's `pico2-apps` folder and
@@ -113,7 +127,7 @@ Keys:
 | Key | Does |
 |---|---|
 | Up / Down, PgUp / PgDn, Home / End | move in the list |
-| Enter | open a folder, or play the file (.MOD, .SID, .MID) |
+| Enter | open a folder, or play the file |
 | Esc or Backspace | up a folder |
 | P | back to the now-playing screen |
 | C | the file's size and MD5 (compare with `md5sum` on a PC) |
@@ -281,13 +295,14 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.8.0.uf2
+    cp build-pico/simimod.uf2 simimod-0.9.0.uf2
 
 PC test (any Linux with gcc):
 
     make -C host
     host/smwav SONG.MOD out.wav          # whole song, 32 kHz
     host/smwav SONG.MOD out.wav 32000 30 # first 30 s
+    host/smwav SONG.XM out.wav           # .XM, .IT or .S3M (libxmp)
     host/smwav TUNE.SID out.wav 32000 60 2  # 60 s of subtune 2
     host/smwav SONG.MID out.wav 32000 0 FONT.sf2   # 0: to the end
 
@@ -308,6 +323,10 @@ PC test (any Linux with gcc):
 * `fonts/`: the built-in fonts (from PicoWikiGuide).
 * `third_party/micromod/`: Martin Cameron's micromod (BSD licence, see
   its `LICENCE.txt`), with a small addition for the position shown.
+* `third_party/libxmp-lite/`: libxmp-lite 4.7.4 by Claudio Matsuoka,
+  Hipolito Carraro Jr and the libxmp authors (MIT, see its `LICENSE`),
+  for .S3M, .XM and .IT; the changes are in its `SIMIMOD-CHANGES.txt`.
+  `src/xmplay.c` drives it.
 * `third_party/tsf/`: Bernhard Schelling's TinySoundFont (MIT, see its
   `LICENSE`), changed to play samples from flash (see the top of
   `tsf.h`).
@@ -324,15 +343,19 @@ PC test (any Linux with gcc):
 
 ## Next
 
-1. Editor: loading samples from other modules or WAV files, more
-   than 4 channels for new modules, undo. pattern view, play a whole folder, screen off while
-   playing, battery switch-off.
+1. Big XM and IT modules: samples played from flash instead of RAM
+   (IT's compressed samples unpacked into flash while copying).
+2. Play through subfolders.
+3. Editor: samples from other modules or WAV files, more channels,
+   undo.
 
 ## Credits
 
 simimod is built on other people's work, with thanks:
 
-* **micromod** by Martin Cameron plays the modules (BSD licence).
+* **micromod** by Martin Cameron plays .MOD modules and drives the editor (BSD licence).
+* **libxmp** (libxmp-lite) by Claudio Matsuoka, Hipolito Carraro Jr
+  and the libxmp authors plays .S3M, .XM and .IT (MIT licence).
 * **cSID-light** by Hermit (Mihály Horváth), through possan's csid-mod,
   emulates the C64 and its SID chip.
 * **TinySoundFont** by Bernhard Schelling plays MIDI with SoundFonts

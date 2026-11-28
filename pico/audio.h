@@ -37,6 +37,10 @@ int audio_volume(void);
 void audio_levels(int *l, int *r);
 /* buffers not refilled in time since start (clicks) */
 uint32_t audio_underruns(void);
+void audio_clear_underruns(void);
+/* no source, and both buffers silent: call before writing flash (core 1
+ * is held then, and the DMA repeats whatever the buffers hold) */
+void audio_quiet(void);
 /* percent of core 1's time spent in the source, last buffer */
 int audio_load(void);
 

@@ -16,6 +16,7 @@
 #include "hardware/structs/qmi.h"
 #include "ff.h"
 #include "md5.h"
+#include "audio.h"
 #include "sfflash.h"
 
 #define FONT_START (2u * 1024 * 1024)		/* physical */
@@ -151,6 +152,7 @@ const uint8_t *flashslot_copy(int slot, const char *path, const char *name, uint
 		return NULL;
 	}
 	s->verified = 0;
+	audio_quiet();	/* core 1 is held while the flash is busy */
 	/* erase all of it first, in blocks (fast) where it can: the header
 	 * goes too, so until the copy is whole there is no valid one */
 	need = (HDR_LEN + size + FLASH_SECTOR_SIZE - 1) & ~(FLASH_SECTOR_SIZE - 1);
@@ -199,9 +201,11 @@ const uint8_t *flashslot_copy(int slot, const char *path, const char *name, uint
 		return NULL;
 	}
 	free(buf);
+	audio_clear_underruns();	/* the waits while writing were not dropouts */
 	return flashslot_find(slot, name, size, date, len);
 fail:
 	f_close(&f);
 	free(buf);
+	audio_clear_underruns();
 	return NULL;
 }
