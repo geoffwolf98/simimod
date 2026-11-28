@@ -22,11 +22,13 @@
 #include "tone.h"
 #include "modplay.h"
 #include "sidplay.h"
+#include "md5.h"
+#include "songlen.h"
 
 #define MUSIC_DIR  "SIMIMOD"
 #define RATE       32000
 #define MAX_ENTRIES 256
-#define MAX_MOD    (320u * 1024u)	/* largest module loaded into RAM */
+#define MAX_MOD    (448u * 1024u)	/* largest module tried (RAM decides) */
 #define MAX_SID    (0x7e + 65536u)
 
 /* what the shared code expects from a platform */
@@ -47,7 +49,11 @@ typedef struct entry {
 	char name[13];
 	uint8_t type;
 	uint32_t size;
+	uint32_t *len_ms;	/* SID: length of each subtune, from Songlengths (heap) */
+	uint16_t nlen;
 } entry_t;
+
+#define QUIET_END_MS 5000	/* a SID silent this long has ended */
 
 static uint8_t fb[SCREEN_STRIDE * SCREEN_H];
 static fat_vol_t vol;
@@ -64,11 +70,33 @@ enum { S_LIST, S_PLAY };
 static int screen = S_LIST;
 static uint8_t *file_data;		/* the file playing (heap) */
 static int play_type;			/* T_MOD or T_SID */
-static int sid_limit_s = 180;		/* a SID has no end: next after this (0 never) */
+static int sid_limit_s = 600;		/* a SID without a known length: next after this (0 never) */
+static char lens_note[48];		/* what the song length lookup found */
 static int playing = -1;		/* entry playing, -1 none */
 static int paused;
 
 static const char *type_tag[] = { "DIR", "MOD", "SID", "MID" };
+
+/* free heap: total and (roughly) the largest block, by trying */
+#include <malloc.h>
+static void mem_free(uint32_t *total, uint32_t *largest)
+{
+	extern char __StackLimit, end;
+	struct mallinfo mi = mallinfo();
+	uint32_t lo = 0, hi = (uint32_t)(&__StackLimit - &end);
+	*total = hi - (uint32_t)mi.uordblks;
+	while (hi - lo > 1024) {	/* binary search for the biggest malloc that works */
+		uint32_t mid = (lo + hi) / 2;
+		void *p = malloc(mid);
+		if (p) {
+			free(p);
+			lo = mid;
+		} else {
+			hi = mid;
+		}
+	}
+	*largest = lo;
+}
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
@@ -110,6 +138,7 @@ static int list_cb(void *arg, const fat_file_t *f)
 	t = (f->attr & 0x10) ? T_DIR : ext_type(f->name);
 	if (t < 0)
 		return 0;
+	memset(&ent[nent], 0, sizeof(ent[0]));
 	strncpy(ent[nent].name, f->name, sizeof(ent[0].name) - 1);
 	ent[nent].name[sizeof(ent[0].name) - 1] = 0;
 	ent[nent].type = (uint8_t)t;
@@ -126,9 +155,16 @@ static int ent_cmp(const void *a, const void *b)
 	return strcasecmp(x->name, y->name);
 }
 
+static void find_lengths(void);
+
 static void load_dir(void)
 {
-	int r;
+	int r, i;
+	for (i = 0; i < nent; ++i) {
+		free(ent[i].len_ms);
+		ent[i].len_ms = NULL;
+		ent[i].nlen = 0;
+	}
 	nent = sel = top = 0;
 	if (!card_ok)
 		return;
@@ -136,6 +172,7 @@ static void load_dir(void)
 	if (r < 0)
 		snprintf(status, sizeof(status), "No %s folder on the card", dir);
 	qsort(ent, nent, sizeof(ent[0]), ent_cmp);
+	find_lengths();
 }
 
 /* ------------------------------------------------------------------ */
@@ -182,7 +219,7 @@ static void audio_panel(int y)
 	meter(16, y + 22, 130, l);
 	txt(160, y + 30, FONT_SMALLL, "R", BLACK);
 	meter(172, y + 22, 130, r);
-	txt(4, y + 46, FONT_SMALLL, status, BLACK);
+	txt(4, y + 46, FONT_SMALLL, status[0] || screen != S_LIST ? status : lens_note, BLACK);
 }
 
 static void time_line(int y, uint32_t ms, uint32_t len_ms, int show_len)
@@ -232,13 +269,23 @@ static void draw_play_mod(void)
 	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  S stereo  Esc list (keeps playing)", BLACK);
 }
 
+/* the playing SID tune's length from Songlengths, or 0 */
+static uint32_t sid_known_len(int subtune)
+{
+	if (playing < 0 || play_type != T_SID || subtune < 1 || subtune > ent[playing].nlen)
+		return 0;
+	return ent[playing].len_ms[subtune - 1];
+}
+
 static void draw_play_sid(void)
 {
 	char s[160];
 	sidplay_info_t si;
+	uint32_t len;
 	int y = TOP_H + 26;
 
 	sidplay_info(&si);
+	len = sid_known_len(si.subtune);
 	txt(8, y, FONT_TITLEL, si.title[0] ? si.title : ent[playing].name, BLACK);
 	y += 20;
 	txt(8, y, FONT_TEXTL, si.author, BLACK);
@@ -246,18 +293,19 @@ static void draw_play_sid(void)
 	snprintf(s, sizeof(s), "%s   %s", si.released, ent[playing].name);
 	txt(8, y, FONT_SMALLL, s, BLACK);
 	y += 30;
-	time_line(y, si.played_ms, (uint32_t)sid_limit_s * 1000, sid_limit_s > 0);
+	time_line(y, si.played_ms, len, len > 0);
 	y += 46;
 	snprintf(s, sizeof(s), "Tune %d of %d    %s%s%s", si.subtune, si.subtunes,
 		 si.chips > 1 ? (si.chips == 2 ? "2 x " : "3 x ") : "", si.model == 8580 ? "8580" : "6581",
 		 si.rsid ? "   RSID" : "");
 	txt(8, y, FONT_TEXTL, s, BLACK);
 	y += 22;
-	if (sid_limit_s)
-		snprintf(s, sizeof(s), "Next tune after %d:%02d  (L: 2 / 3 / 5 min / never)", sid_limit_s / 60,
-			 sid_limit_s % 60);
+	if (len)
+		snprintf(s, sizeof(s), "Length from Songlengths.md5");
+	else if (sid_limit_s)
+		snprintf(s, sizeof(s), "Ends after 5 s of silence, or at %d:00 (L)", sid_limit_s / 60);
 	else
-		snprintf(s, sizeof(s), "Plays until you move on  (L: 2 / 3 / 5 min / never)");
+		snprintf(s, sizeof(s), "Ends after 5 s of silence, or never (L)");
 	txt(8, y, FONT_SMALLL, s, BLACK);
 	if (si.rsid) {
 		y += 18;
@@ -266,8 +314,8 @@ static void draw_play_sid(void)
 
 	audio_panel(FOOT_Y);
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
-	txt(4, SCREEN_H - 20, FONT_SMALLL, "Space pause  Left/Right tune  Up/Down file", BLACK);
-	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  L play time  Esc list (keeps playing)", BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Space pause  Left/Right 10 s  , . tune  Up/Down file", BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  L limit  Esc list (keeps playing)", BLACK);
 }
 
 static void draw_play(void)
@@ -325,7 +373,7 @@ static void draw(void)
 
 	/* keys */
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
-	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  Esc up  P playing  +/- volume  Shift+M loader", BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  Esc up  P playing  C check  Shift+M loader", BLACK);
 	txt(4, SCREEN_H - 5, FONT_SMALLL, "Tones: 1 both  2 left  3 right  4 L440/R660  0 stop", BLACK);
 	lcd_present(fb);
 }
@@ -349,6 +397,7 @@ static void stop_all(void)
 	tone_mode = 0;
 	paused = 0;
 	playing = -1;
+	sidplay_close();
 	free(file_data);
 	file_data = NULL;
 }
@@ -409,8 +458,11 @@ static int play_entry(int i)
 	}
 	file_data = malloc(f.size ? f.size : 1);
 	if (!file_data) {
+		uint32_t fr, big;
 		fat_close(&f);
-		snprintf(status, sizeof(status), "%s: not enough memory", e->name);
+		mem_free(&fr, &big);
+		snprintf(status, sizeof(status), "%s: not enough memory (%lu KB, %lu KB free)", e->name,
+			 (unsigned long)(e->size / 1024), (unsigned long)(big / 1024));
 		return -1;
 	}
 	r = fat_read(&vol, &f, 0, file_data, f.size);
@@ -426,7 +478,8 @@ static int play_entry(int i)
 		r = modplay_open(file_data, f.size, audio_rate());
 	if (r < 0) {
 		stop_all();
-		snprintf(status, sizeof(status), "%s: not a %s file it can play", e->name, type_tag[e->type]);
+		snprintf(status, sizeof(status), r == ZW_ENOMEM ? "%s: not enough memory" : "%s: not a %s file it can play",
+			 e->name, type_tag[e->type]);
 		return -1;
 	}
 	play_type = e->type;
@@ -468,16 +521,86 @@ static void pause_toggle(void)
 	audio_set_source(paused ? NULL : play_source(), NULL);
 }
 
-/* MOD: position in the song; SID: subtune */
+/* SID: the previous / next tune in the file */
+static void move_tune(int step)
+{
+	sidplay_info_t si;
+	int t;
+	if (playing < 0 || play_type != T_SID)
+		return;
+	sidplay_info(&si);
+	t = si.subtune + step;
+	if (si.subtunes <= 1) {
+		strcpy(status, "Only one tune in this file");
+		return;
+	}
+	if (t < 1 || t > si.subtunes)
+		return;
+	audio_set_source(NULL, NULL);
+	sidplay_subtune(t);
+	status[0] = 0;
+	if (!paused)
+		audio_set_source(sidplay_render, NULL);
+}
+
+/* drop keys pressed while busy: they are stale now */
+static void drain_keys(void)
+{
+	int c, st;
+	while (kbd_read(&c, &st))
+		;
+}
+
+/* SID: go to ms into the tune, showing how far it has got; Esc stops
+ * there.  Back means from the start again, so it can take a while. */
+static void sid_seek(uint32_t to)
+{
+	sidplay_info_t si;
+	uint32_t step = audio_rate(), shown = 0;
+	int c, st, stop = 0;
+
+	audio_set_source(NULL, NULL);
+	sidplay_info(&si);
+	if (to < si.played_ms) {
+		sidplay_subtune(si.subtune);
+		si.played_ms = 0;
+	}
+	while (!stop) {
+		uint32_t now;
+		sidplay_info(&si);
+		if (si.played_ms + 1000 / 2 >= to)
+			break;
+		sidplay_skip(ZW_MIN(step, (uint32_t)((uint64_t)(to - si.played_ms) * audio_rate() / 1000)));
+		while (kbd_read(&c, &st))
+			if (c == KC_ESC && st == KS_PRESSED)
+				stop = 1;
+		now = now_ms();
+		if (now - shown >= 250) {
+			shown = now;
+			snprintf(status, sizeof(status), "Seeking %lu:%02lu of %lu:%02lu  (Esc stops)",
+				 (unsigned long)(si.played_ms / 60000), (unsigned long)(si.played_ms / 1000 % 60),
+				 (unsigned long)(to / 60000), (unsigned long)(to / 1000 % 60));
+			draw();
+		}
+	}
+	drain_keys();
+	status[0] = 0;
+}
+
+/* MOD: position in the song; SID: 10 seconds back or on */
 static void move_position(int step)
 {
 	if (playing < 0)
 		return;
-	audio_set_source(NULL, NULL);
 	if (play_type == T_SID) {
 		sidplay_info_t si;
+		uint32_t to, len;
 		sidplay_info(&si);
-		sidplay_subtune(si.subtune + step);
+		len = sid_known_len(si.subtune);
+		to = step < 0 ? (si.played_ms > 10000 ? si.played_ms - 10000 : 0) : si.played_ms + 10000;
+		if (len && to >= len)
+			to = len > 1000 ? len - 1000 : 0;	/* not past the end */
+		sid_seek(to);
 	} else {
 		modplay_info_t mi;
 		modplay_info(&mi);
@@ -485,6 +608,165 @@ static void move_position(int step)
 	}
 	if (!paused)
 		audio_set_source(play_source(), NULL);
+}
+
+/* the selected file's size and MD5, to compare with md5sum on a PC */
+static void check_file(void)
+{
+	entry_t *e;
+	fat_file_t f;
+	char path[128], hx[33];
+	uint8_t *buf, d[16];
+	md5_t m;
+	uint32_t off = 0;
+	if (!nent || ent[sel].type == T_DIR)
+		return;
+	e = &ent[sel];
+	snprintf(path, sizeof(path), "%s/%s", dir, e->name);
+	memset(&f, 0, sizeof(f));
+	buf = malloc(16384);
+	if (!buf || fat_lookup(&vol, path, &f) < 0 || fat_build_extents(&vol, &f, NULL, NULL) < 0) {
+		free(buf);
+		fat_close(&f);
+		snprintf(status, sizeof(status), "%s: cannot open", e->name);
+		return;
+	}
+	snprintf(status, sizeof(status), "Checking %s...", e->name);
+	draw();
+	md5_init(&m);
+	while (off < f.size) {
+		uint32_t n = ZW_MIN(f.size - off, 16384u);
+		if (fat_read(&vol, &f, off, buf, n) < 0)
+			break;
+		md5_add(&m, buf, n);
+		off += n;
+	}
+	fat_close(&f);
+	free(buf);
+	if (off < f.size) {
+		snprintf(status, sizeof(status), "%s: read error", e->name);
+		return;
+	}
+	md5_done(&m, d);
+	md5_hex(d, hx);
+	snprintf(status, sizeof(status), "%lu bytes  MD5 %s", (unsigned long)f.size, hx);
+}
+
+/* ---- SID lengths from Songlengths.md5 ---- */
+
+typedef struct { fat_file_t f; } dbctx_t;
+
+static int db_read(void *ctx, uint32_t off, void *buf, uint32_t len)
+{
+	dbctx_t *c = ctx;
+	return fat_read(&vol, &c->f, off, buf, len) < 0;
+}
+
+static int db_progress(void *ctx, uint32_t done, uint32_t total)
+{
+	static uint32_t last;
+	int k, st, stop = 0;
+	uint32_t t = now_ms();
+	(void)ctx;
+	while (kbd_read(&k, &st))
+		if (k == KC_ESC && st == KS_PRESSED)
+			stop = 1;
+	if (t - last >= 300) {
+		last = t;
+		snprintf(status, sizeof(status), "Reading song lengths... %lu%%  (Esc skips)",
+			 (unsigned long)((uint64_t)done * 100 / (total ? total : 1)));
+		draw();
+	}
+	return stop;
+}
+
+/* the file's MD5 (whole file, as Songlengths.md5 uses); 0 ok */
+static int file_md5(const char *path, uint8_t out[16], uint8_t *buf, uint32_t buflen)
+{
+	fat_file_t f;
+	md5_t m;
+	uint32_t off = 0;
+	memset(&f, 0, sizeof(f));
+	if (fat_lookup(&vol, path, &f) < 0 || fat_build_extents(&vol, &f, NULL, NULL) < 0) {
+		fat_close(&f);
+		return -1;
+	}
+	md5_init(&m);
+	while (off < f.size) {
+		uint32_t n = ZW_MIN(f.size - off, buflen);
+		if (fat_read(&vol, &f, off, buf, n) < 0) {
+			fat_close(&f);
+			return -1;
+		}
+		md5_add(&m, buf, n);
+		off += n;
+	}
+	fat_close(&f);
+	md5_done(&m, out);
+	return 0;
+}
+
+/* for the SIDs in this folder, find their lengths in Songlengths.md5
+ * (copied to the card as SONGLEN.MD5, in SIMIMOD or the top folder;
+ * a long name copied from Windows or Linux also shows as SONGLE~1.MD5) */
+static void find_lengths(void)
+{
+	static const char *const names[] = { MUSIC_DIR "/SONGLEN.MD5", "SONGLEN.MD5",
+					     MUSIC_DIR "/SONGLE~1.MD5", "SONGLE~1.MD5" };
+	dbctx_t db;
+	sl_want_t *w;
+	uint8_t *buf;
+	int i, n = 0, nsid = 0, found;
+	lens_note[0] = 0;
+	for (i = 0; i < nent; ++i)
+		if (ent[i].type == T_SID)
+			nsid++;
+	if (!nsid)
+		return;
+	memset(&db, 0, sizeof(db));
+	for (i = 0; i < (int)ZW_COUNT(names); ++i)
+		if (fat_lookup(&vol, names[i], &db.f) == 0)
+			break;
+	if (i == (int)ZW_COUNT(names)) {
+		strcpy(lens_note, "no SONGLEN.MD5 on the card");
+		return;
+	}
+	if (fat_build_extents(&vol, &db.f, NULL, NULL) < 0) {
+		fat_close(&db.f);
+		return;
+	}
+	w = malloc(sizeof(sl_want_t) * (size_t)nsid);
+	buf = malloc(8192);
+	if (!w || !buf) {
+		free(w);
+		free(buf);
+		fat_close(&db.f);
+		return;
+	}
+	for (i = 0; i < nent; ++i) {
+		char path[128];
+		if (ent[i].type != T_SID)
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", dir, ent[i].name);
+		if (file_md5(path, w[n].md5, buf, 8192) == 0) {
+			w[n].tag = (int16_t)i;
+			n++;
+		}
+	}
+	free(buf);
+	found = songlen_scan(db_read, &db, db.f.size, w, n, db_progress, NULL);
+	fat_close(&db.f);
+	for (i = 0; i < n; ++i) {
+		if (w[i].ms) {
+			ent[w[i].tag].len_ms = w[i].ms;
+			ent[w[i].tag].nlen = w[i].n;
+		}
+	}
+	free(w);
+	drain_keys();
+	if (found >= 0)
+		snprintf(lens_note, sizeof(lens_note), "song lengths: %d of %d SIDs", found, nsid);
+	status[0] = 0;
 }
 
 static void enter(void)
@@ -538,13 +820,15 @@ static void key_play(int code)
 	case KC_UP: track(-1); break;
 	case KC_DOWN: track(1); break;
 	case KC_ESC: case KC_BS: screen = S_LIST; break;
+	case ',': case '<': case KC_PGUP: move_tune(-1); break;
+	case '.': case '>': case KC_PGDN: move_tune(1); break;
 	case 's': case 'S': {
 		int b = modplay_blend();
 		modplay_set_blend(b == 0 ? 25 : b == 25 ? 50 : 0);
 		break;
 	}
-	case 'l': case 'L':	/* SID play time before the next tune */
-		sid_limit_s = sid_limit_s == 120 ? 180 : sid_limit_s == 180 ? 300 : sid_limit_s == 300 ? 0 : 120;
+	case 'l': case 'L':	/* SID without a known length: the longest it plays */
+		sid_limit_s = sid_limit_s == 300 ? 600 : sid_limit_s == 600 ? 1200 : sid_limit_s == 1200 ? 0 : 300;
 		break;
 	case '0': stop_all(); screen = S_LIST; strcpy(status, "Stopped"); break;
 	}
@@ -572,6 +856,7 @@ static void key(int code)
 	case KC_ENTER: enter(); break;
 	case KC_ESC: case KC_BS: up(); break;
 	case 'p': case 'P': if (playing >= 0) screen = S_PLAY; break;
+	case 'c': case 'C': check_file(); break;
 	case '0': case ' ': start_tone(0); break;
 	case '1': case '2': case '3': case '4': start_tone(code); break;
 	}
@@ -592,12 +877,16 @@ int main(void)
 	draw();
 
 	if (sd_init() == 0) {
-		bd_init(16);
+		bd_init(4);	/* the card is read in big runs: a small cache leaves RAM for music */
 		if (fat_mount(&vol) == 0)
 			card_ok = 1;
 	}
-	status[0] = 0;
 	load_dir();
+	{
+		uint32_t fr, big;
+		mem_free(&fr, &big);
+		snprintf(status, sizeof(status), "Largest file that fits in RAM: %lu KB", (unsigned long)(big / 1024));
+	}
 	battery = kbd_battery();
 	last_batt = now_ms();
 	draw();
@@ -623,7 +912,11 @@ int main(void)
 			if (play_type == T_SID) {
 				sidplay_info_t si;
 				sidplay_info(&si);
-				if (sid_limit_s && si.played_ms >= (uint32_t)sid_limit_s * 1000) {
+				uint32_t len = sid_known_len(si.subtune);
+				int done = len ? si.played_ms >= len :
+					   (si.silent_ms >= QUIET_END_MS ||
+					    (sid_limit_s && si.played_ms >= (uint32_t)sid_limit_s * 1000));
+				if (done) {
 					if (si.subtune < si.subtunes) {	/* the next tune in the file */
 						audio_set_source(NULL, NULL);
 						sidplay_subtune(si.subtune + 1);

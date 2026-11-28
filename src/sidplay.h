@@ -13,7 +13,12 @@
  * default */
 int sidplay_open(const uint8_t *data, uint32_t len, uint32_t rate, int subtune);
 /* call only while not playing (audio source NULL) */
+void sidplay_close(void);	/* gives back the 82 KB of C64 memory and tables */
 int sidplay_subtune(int subtune);
+/* run on `frames` without sound (about 10 times faster than playing),
+ * for seeking; to go back, sidplay_subtune() the same tune and skip on.
+ * Only while not playing. */
+void sidplay_skip(uint32_t frames);
 /* an audio_source_t (ctx unused) */
 void sidplay_render(void *ctx, int16_t *lr, int frames);
 
@@ -24,6 +29,7 @@ typedef struct sidplay_info {
 	int chips;			/* 1..3 */
 	int rsid;
 	uint32_t played_ms;
+	uint32_t silent_ms;		/* silent for this long, after sound was heard */
 } sidplay_info_t;
 void sidplay_info(sidplay_info_t *si);
 

@@ -21,7 +21,7 @@
 #define H         320
 #define STRIDE    80	/* 2 bits a pixel */
 
-static uint8_t shown[STRIDE * H];
+static uint32_t shown[H];	/* row fingerprints (present.c) */
 static int valid;
 
 static void cmd(uint8_t c)

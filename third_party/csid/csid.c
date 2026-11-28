@@ -60,7 +60,7 @@ int phaseaccu[9], prevaccu[9], prevlowpass[3], prevbandpass[3];;
 float ratecnt[9], cutoff_ratio_8580, cutoff_steepness_6581, cap_6581_reciprocal; //, cutoff_ratio_6581, cutoff_bottom_6581, cutoff_top_6581;
 //player-related variables:
 int SIDamount=1, SID_model[3]={8580,8580,8580}, requested_SID_model=-1, sampleratio;
-byte memory[MAX_DATA_LEN], timermode[0x20], SIDtitle[0x20], SIDauthor[0x20], SIDinfo[0x20];
+byte *memory, timermode[0x20], SIDtitle[0x20], SIDauthor[0x20], SIDinfo[0x20];
 // char playlist[MAX_PLAYLIST_LEN]="", filename[MAX_FILENAME_LEN]="";
 int subtune=0, tunelength=-1, default_tunelength=300, minutes=-1, seconds=-1;
 unsigned int initaddr, playaddr, playaddf, SID_address[3]={0xD400,0,0}; 
@@ -205,6 +205,11 @@ void play(void* userdata, Uint8 *stream, int len ) //called by SDL at samplerate
 { 
  static int i,j, output;
  for(i=0;i<len;i+=2) {
+  if (!stream && finished && framecnt > 2) { /* simimod: skipping, nothing to run until the next frame */
+   int k = (int)framecnt - 2, left = (len - i) / 2 - 1;
+   if (k > left) k = left;
+   if (k > 0) { framecnt -= k; i += 2 * k; }
+  }
   framecnt--; if (framecnt<=0) { framecnt=frame_sampleperiod; finished=0; PC=playaddr; SP=0xFF; } // printf("%d  %f\n",framecnt,playtime); }
   if (finished==0) { 
    while (CPUtime<=clock_ratio) { 
@@ -223,12 +228,17 @@ void play(void* userdata, Uint8 *stream, int len ) //called by SDL at samplerate
    }
    CPUtime-=clock_ratio;
   }
+  if (!stream) continue; /* simimod: skipping ahead, the player code only */
   output = SID(0,0xD400);
   if (SIDamount>=2) output += SID(1,SID_address[1]); 
   if (SIDamount==3) output += SID(2,SID_address[2]); 
   stream[i]=output&0xFF; stream[i+1]=output>>8;
  }
 }
+
+/* simimod: run the tune's player code for numsamples without making
+   sound (much faster than playing): for skipping ahead */
+void libcsid_skip(int numsamples) { if (memory) play(NULL, NULL, numsamples * 2); }
 
 
 
@@ -367,9 +377,9 @@ void play(void* userdata, Uint8 *stream, int len ) //called by SDL at samplerate
 
 /* filter cutoff curves: 8580 by register value, 6581 by the value after
    the distortion term (index + CUT6581_OFF) */
-#define CUT6581_OFF 256
+#define CUT6581_OFF 256 /* (also used before: see libcsid_load) */
 #define CUT6581_N (2048 + 2 * CUT6581_OFF)
-static float cut8580[2048], cut6581[CUT6581_N];
+static float *cut8580, *cut6581;	/* with memory: one block from the heap while a tune plays */
 #define PERIOD0 CLOCK_RATIO_DEFAULT //max(round(clock_ratio),9)
 #define STEP0 3 //ceil(PERIOD0/9.0)
 float ADSRperiods[16] = {PERIOD0, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251};
@@ -656,7 +666,19 @@ void libcsid_init(int _samplerate, int _sidmodel) {
   requested_SID_model = _sidmodel;
 }
 
+/* simimod: the 64 KB C64 memory and the filter tables come from the
+   heap only while a tune plays, so a .MOD can have the RAM otherwise */
+static byte *block;
+void libcsid_free(void) { free(block); block = NULL; memory = NULL; cut8580 = cut6581 = NULL; }
+
 int libcsid_load(unsigned char *_buffer, int _bufferlen, int _subtune) {
+  if (!block) {
+    block = malloc(MAX_DATA_LEN + (2048 + CUT6581_N) * sizeof(float));
+    if (!block) return -1;
+    cut8580 = (float *)block;
+    cut6581 = cut8580 + 2048;
+    memory = (byte *)(cut6581 + CUT6581_N);
+  }
   int readata, strend, subtune_amount, preferred_SID_model[3] = {8580.0, 8580.0, 8580.0};
   unsigned int i, datalen, offs, loadaddr;
 

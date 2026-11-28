@@ -13,10 +13,10 @@
 
 #include "zw.h"
 
-/* shown: the frame buffer as last sent (SCREEN_STRIDE * SCREEN_H);
+/* shown: a fingerprint of each row as last sent (SCREEN_H words);
  * *valid: 0 before anything was sent (everything goes).  send(y0, y1)
  * starts a run of rows, row(rgb) sends each of them in turn. */
-void present_rows(const uint8_t *fb, uint8_t *shown, int *valid, const uint8_t level[4],
+void present_rows(const uint8_t *fb, uint32_t *shown, int *valid, const uint8_t level[4],
 		  void (*start)(int y0, int y1), void (*row)(const uint8_t *rgb), void (*end)(void));
 
 #endif

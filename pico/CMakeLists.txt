@@ -18,7 +18,7 @@ include_directories(${TOP}/src ${TOP}/fonts ${TOP}/third_party/micromod ${TOP}/t
 add_executable(simimod
 	main.c audio.c lcd.c kbd.c sd.c
 	${TOP}/src/tone.c ${TOP}/src/modplay.c ${TOP}/third_party/micromod/micromod.c
-	${TOP}/src/sidplay.c ${TOP}/third_party/csid/csid.c
+	${TOP}/src/sidplay.c ${TOP}/third_party/csid/csid.c ${TOP}/src/md5.c ${TOP}/src/songlen.c
 	${TOP}/src/font.c ${TOP}/src/inflate.c ${TOP}/src/gfx.c ${TOP}/src/fat.c ${TOP}/src/blockdev.c
 	${TOP}/src/overlay.c ${TOP}/src/present.c ${TOP}/fonts/fonts.c)
 target_compile_definitions(simimod PRIVATE PICO_STACK_SIZE=0x1000 PICO_CORE1_STACK_SIZE=0x1000 PICO_MALLOC_PANIC=0)
@@ -27,6 +27,6 @@ target_link_libraries(simimod pico_stdlib pico_multicore hardware_spi hardware_i
 pico_enable_stdio_usb(simimod 0)
 pico_enable_stdio_uart(simimod 0)
 pico_add_extra_outputs(simimod)
-set_source_files_properties(main.c audio.c ${TOP}/src/tone.c ${TOP}/src/modplay.c ${TOP}/src/sidplay.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+set_source_files_properties(main.c audio.c ${TOP}/src/tone.c ${TOP}/src/modplay.c ${TOP}/src/sidplay.c ${TOP}/src/md5.c ${TOP}/src/songlen.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 # cSID: float maths in single precision (the FPU), its own style of C
 set_source_files_properties(${TOP}/third_party/csid/csid.c PROPERTIES COMPILE_OPTIONS "-fsingle-precision-constant;-w")

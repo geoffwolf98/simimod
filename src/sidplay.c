@@ -14,6 +14,9 @@ static uint32_t file_len;
 static uint32_t rate;
 static int cur_sub;
 static volatile uint32_t frames_played;
+static volatile uint32_t silent_frames;	/* quiet in a row */
+static volatile int heard;		/* any sound yet (tunes can start quiet) */
+#define QUIET 96			/* peak below this counts as silence */
 
 int sidplay_open(const uint8_t *data, uint32_t len, uint32_t r, int subtune)
 {
@@ -44,10 +47,22 @@ int sidplay_subtune(int subtune)
 		subtune = n;
 	if (subtune > n)
 		subtune = 1;
-	libcsid_load((unsigned char *)file, (int)file_len, subtune - 1);
+	if (libcsid_load((unsigned char *)file, (int)file_len, subtune - 1) < 0)
+		return ZW_ENOMEM;
 	cur_sub = subtune;
 	frames_played = 0;
+	silent_frames = 0;
+	heard = 0;
 	return ZW_OK;
+}
+
+void sidplay_skip(uint32_t frames)
+{
+	if (!file)
+		return;
+	libcsid_skip((int)frames);
+	frames_played += frames;
+	silent_frames = 0;	/* not known while skipping */
 }
 
 void sidplay_render(void *ctx, int16_t *lr, int frames)
@@ -56,8 +71,23 @@ void sidplay_render(void *ctx, int16_t *lr, int frames)
 	(void)ctx;
 	/* mono into the first half, then spread to both channels from the end */
 	libcsid_render((unsigned short *)lr, frames);
-	for (i = frames - 1; i >= 0; --i)
-		lr[2 * i] = lr[2 * i + 1] = lr[i];
+	{
+		int peak = 0;
+		for (i = frames - 1; i >= 0; --i) {
+			int v = lr[i];
+			if (v < 0)
+				v = -v;
+			if (v > peak)
+				peak = v;
+			lr[2 * i] = lr[2 * i + 1] = lr[i];
+		}
+		if (peak < QUIET) {
+			silent_frames += (uint32_t)frames;
+		} else {
+			silent_frames = 0;
+			heard = 1;
+		}
+	}
 	frames_played += (uint32_t)frames;
 }
 
@@ -80,5 +110,12 @@ void sidplay_info(sidplay_info_t *si)
 	si->chips = libcsid_sidcount();
 	si->rsid = libcsid_is_rsid();
 	si->played_ms = rate ? (uint32_t)((uint64_t)frames_played * 1000 / rate) : 0;
+	si->silent_ms = heard && rate ? (uint32_t)((uint64_t)silent_frames * 1000 / rate) : 0;
 }
 
+
+void sidplay_close(void)
+{
+	libcsid_free();
+	file = NULL;
+}

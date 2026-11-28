@@ -5,10 +5,27 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.2.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
+Version 0.3.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## Changes
 
+* 0.3.0: SID tune lengths: HVSC's `Songlengths.md5` on the card (as
+  `SONGLEN.MD5`) gives each tune's real length, with a progress bar;
+  without it a tune ends after 5 seconds of silence, or at a limit (L:
+  5, 10, 20 minutes, never; 10 by default). Seeking shows how far it
+  has got, Esc stops it, and keys pressed meanwhile are dropped; it
+  does not go past a known end. C on a file shows its size and MD5, to
+  check a copy against `md5sum` on a PC.
+* 0.2.2: SID: Left / Right now go 10 seconds back or on (the tune's
+  player code runs on without sound, about ten times faster than
+  playing; back starts the tune again and runs on to the point). The
+  previous / next tune in a file moved to , and . (or PgUp / PgDn),
+  and no longer starts the tune again when the file has only one.
+* 0.2.1: more RAM for modules, from about 280 KB to about 430 KB:
+  the SID player's 82 KB (C64 memory, filter tables) is only taken
+  while a SID plays; the screen keeps a fingerprint per row instead of
+  a 25 KB copy; the card's block cache is 16 KB instead of 64 KB. The
+  list screen shows at start the largest file that fits.
 * 0.2.0: .SID playback (Hermit's cSID-light: 6510 CPU and SID
   emulation, 6581 and 8580, 2SID and 3SID tunes in mono). Subtunes
   with Left/Right; a SID has no end, so after a set time (3 minutes;
@@ -46,6 +63,7 @@ Keys:
 | Enter | open a folder, or play the file (.MOD, .SID) |
 | Esc or Backspace | up a folder |
 | P | back to the now-playing screen |
+| C | the file's size and MD5 (compare with `md5sum` on a PC) |
 | + / - | volume (starts at 8 of 32, 16 = unchanged) |
 | 1 | 1 kHz tone, both channels |
 | 2 / 3 | 1 kHz, left only / right only (checks the channels) |
@@ -58,19 +76,29 @@ On the now-playing screen:
 | Key | Does |
 |---|---|
 | Space | pause / go on |
-| Left / Right | MOD: previous / next position in the song; SID: previous / next tune |
+| Left / Right | MOD: previous / next position in the song; SID: 10 seconds back / on |
+| , and . (or PgUp / PgDn) | SID: previous / next tune in the file |
 | Up / Down | previous / next file in the folder |
 | S | MOD: stereo blend: hard (Amiga) left/right, soft (25%), mono |
-| L | SID: play time before the next tune: 2, 3, 5 minutes, never |
+| L | SID without a known length: the longest it plays: 5, 10, 20 minutes, never |
 | 0 | stop |
 | Esc | back to the list (it keeps playing; `>>` marks it) |
 | + / - | volume |
+
+SID tune lengths: a .SID file does not say how long its tunes are.
+simimod ends a tune at the first of: its length in HVSC's song length
+list, if that is on the card; 5 seconds of silence; the limit set with L.
+For the list, copy `C64Music/DOCUMENTS/Songlengths.md5` from HVSC to the
+card as `SONGLEN.MD5`, in `SIMIMOD` or the top folder. It is read once
+each time a folder with SIDs is opened (a few seconds; Esc skips it),
+for the SIDs in that folder; the list screen then says how many it
+found.
 
 SID tunes: PSID files play; RSID files (which expect a whole C64 with
 its interrupts) often do not. The High Voltage SID Collection
 (hvsc.c64.org) has some 60,000 tunes; rename to 8.3 for now.
 
-Modules bigger than about 320 KB do not fit in RAM yet (the PicoCalc's
+Modules bigger than about 430 KB (the start screen shows the figure) do not fit in RAM yet (the PicoCalc's
 8 MB PSRAM may be used for them later). Free test modules: the `songs`
 folder of github.com/martincameron/micromod (Strange.mod and
 TestModFive.mod fit; rename to 8.3).
@@ -99,7 +127,7 @@ Needs the Pico SDK 2.x and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.2.0.uf2
+    cp build-pico/simimod.uf2 simimod-0.3.0.uf2
 
 PC test (any Linux with gcc):
 
@@ -113,7 +141,8 @@ PC test (any Linux with gcc):
 * `pico/`: the PicoCalc side: `main.c` (the app), `audio.c` (PWM + DMA
   sound), and from PicoWikiGuide `lcd.c`, `kbd.c`, `sd.c`.
 * `src/`: code that does not touch the hardware: `modplay.c` (.MOD
-  playback), `sidplay.c` (.SID playback), `tone.c` (test tones),
+  playback), `sidplay.c` (.SID playback), `songlen.c` (Songlengths.md5),
+  `md5.c`, `tone.c` (test tones),
   and from PicoWikiGuide the FAT32 reader, block cache, fonts and
   drawing.
 * `fonts/`: the built-in fonts (from PicoWikiGuide).
