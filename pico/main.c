@@ -19,6 +19,8 @@
 #include "ftp_net.h"
 #include "midiplay.h"
 #include "sfflash.h"
+#include "ui.h"
+#include "edit.h"
 #include "overlay.h"
 #include "lcd.h"
 #include "kbd.h"
@@ -63,15 +65,16 @@ typedef struct entry {
 
 #define QUIET_END_MS 5000	/* a SID silent this long has ended */
 
-static uint8_t fb[SCREEN_STRIDE * SCREEN_H];
+uint8_t fb[SCREEN_STRIDE * SCREEN_H];
 static FATFS fs;
-static int card_ok;
-static char dir[256] = MUSIC_DIR;	/* folder shown */
+int card_ok;
+char dir[256] = MUSIC_DIR;	/* folder shown */
 static entry_t ent[MAX_ENTRIES];
 static int nent, sel, top;
-static char status[128];
+char status[128];
 static int battery = -1;
 static uint32_t last_battery_ms;
+static int ctrl_down;		/* Ctrl held */
 static tone_t tone;
 static int tone_mode;			/* 0 off, else the key that started it */
 
@@ -79,7 +82,7 @@ enum { S_LIST, S_PLAY };
 static int screen = S_LIST;
 static uint8_t *file_data;		/* the file playing (heap) */
 static int play_type;			/* T_MOD, T_SID or T_MID */
-static uint32_t last_key_ms;		/* for the idle switch-off */
+uint32_t last_key_ms;		/* for the idle switch-off */
 static char font_note[64];		/* which SoundFont MIDI uses */
 extern const uint8_t basicfont[];
 extern const uint32_t basicfont_len;
@@ -92,7 +95,7 @@ static const char *type_tag[] = { "DIR", "MOD", "SID", "MID" };
 
 /* free heap: total and (roughly) the largest block, by trying */
 #include <malloc.h>
-static void mem_free(uint32_t *total, uint32_t *largest)
+void heap_free(uint32_t *total, uint32_t *largest)
 {
 	extern char __StackLimit, end;
 	struct mallinfo mi = mallinfo();
@@ -111,21 +114,21 @@ static void mem_free(uint32_t *total, uint32_t *largest)
 	*largest = lo;
 }
 
-static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
+uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
-static void txt(int x, int base, int f, const char *s, int colour)
+void txt(int x, int base, int f, const char *s, int colour)
 {
 	font_draw(fb, SCREEN_STRIDE, SCREEN_H, x, base, f, s, strlen(s), colour);
 }
 
-static void txt_right(int xr, int base, int f, const char *s, int colour)
+void txt_right(int xr, int base, int f, const char *s, int colour)
 {
 	txt(xr - font_width(f, s, strlen(s)), base, f, s, colour);
 }
 
 /* text cut to fit maxw pixels, ending "..." if cut (on a UTF-8 character
  * boundary) */
-static void txt_fit(int x, int base, int f, const char *s, int maxw, int colour)
+void txt_fit(int x, int base, int f, const char *s, int maxw, int colour)
 {
 	char b[300];
 	size_t n = strlen(s);
@@ -182,7 +185,7 @@ static void settings_load(void)
 	}
 }
 
-static void settings_save(void)
+void settings_save(void)
 {
 	char b[256];
 	int n = snprintf(b, sizeof(b), "volume=%d\nsid_limit=%d\nmod_blend=%d\n%s%s%s", audio_volume(), sid_limit_s,
@@ -240,7 +243,7 @@ static int ent_cmp(const void *a, const void *b)
 
 static void find_lengths(void);
 
-static void load_dir(void)
+void load_dir(void)
 {
 	static DIR d;		/* static: keep the 4 KB stack free */
 	static FILINFO fi;
@@ -267,11 +270,6 @@ static void load_dir(void)
 /* ------------------------------------------------------------------ */
 /* drawing */
 
-#define TOP_H   18
-#define ROW_H   20
-#define LIST_Y  (TOP_H + 4)
-#define LIST_N  10			/* rows shown */
-#define FOOT_Y  (LIST_Y + LIST_N * ROW_H + 4)
 
 static void meter(int x, int y, int w, int level)
 {
@@ -281,7 +279,7 @@ static void meter(int x, int y, int w, int level)
 		gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, x + 1, y + 1, fill - 2, 6, BLACK);
 }
 
-static void top_bar(void)
+void top_bar(void)
 {
 	char s[160];
 	gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, 0, 0, SCREEN_W, TOP_H, BLACK);
@@ -295,7 +293,7 @@ static void top_bar(void)
 }
 
 /* the audio figures, meters and status from y */
-static void audio_panel(int y)
+void audio_panel(int y)
 {
 	char s[160];
 	int l, r;
@@ -450,7 +448,7 @@ static void draw_play(void)
 		draw_play_mod();
 }
 
-static void draw(void)
+void draw(void)
 {
 	char s[160];
 	int i, y;
@@ -497,15 +495,13 @@ static void draw(void)
 
 	/* keys */
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
-	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  Esc up  P playing  C check  Shift+F/R/O/M", BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  E edit  Ctrl+N new  C check  Shift+F/R/O/M", BLACK);
 	txt(4, SCREEN_H - 5, FONT_SMALLL, "Tones: 1 both  2 left  3 right  4 L440/R660  0 stop", BLACK);
 	lcd_present(fb);
 }
 
 /* ------------------------------------------------------------------ */
 
-static void drain_keys(void);
-static void stop_all(void);
 
 /* before a reboot or power off: stop, and save settings not yet saved */
 static void shut_down(const char *msg)
@@ -528,7 +524,7 @@ static void restart(void)
 }
 
 /* Shift+O: switch off (the keyboard's power chip cuts the power) */
-static void power_off(void)
+void power_off(void)
 {
 	uint32_t t0;
 	int code, state;
@@ -712,7 +708,7 @@ static void loader_menu(void)
 }
 
 /* stop whatever plays and free the module */
-static void stop_all(void)
+void stop_all(void)
 {
 	audio_set_source(NULL, NULL);	/* returns once core 1 has let go */
 	tone_mode = 0;
@@ -858,7 +854,7 @@ static int play_entry(int i)
 	}
 	if (r == ZW_ENOMEM) {
 		uint32_t fr, big;
-		mem_free(&fr, &big);
+		heap_free(&fr, &big);
 		snprintf(status, sizeof(status), "%s: not enough memory (%lu KB, %lu KB free)", e->name,
 			 (unsigned long)(e->size / 1024), (unsigned long)(big / 1024));
 		return -1;
@@ -946,7 +942,7 @@ static void move_tune(int step)
 }
 
 /* drop keys pressed while busy: they are stale now */
-static void drain_keys(void)
+void drain_keys(void)
 {
 	int c, st;
 	while (kbd_read(&c, &st))
@@ -1202,7 +1198,7 @@ static void key(int code)
 	case 'M': loader_menu(); return;		/* Shift+M */
 	case 'R': restart(); return;			/* Shift+R */
 	case 'O': power_off(); return;			/* Shift+O */
-	case 'F': ftp_mode(); return;			/* Shift+F */
+	case 'F': ftp_mode(); ctrl_down = 0; return;	/* Shift+F */
 	}
 	if (screen == S_PLAY) {
 		key_play(code);
@@ -1219,6 +1215,20 @@ static void key(int code)
 	case KC_ESC: case KC_BS: up(); break;
 	case 'p': case 'P': if (playing >= 0) screen = S_PLAY; break;
 	case 'c': case 'C': check_file(); break;
+	case 'e': case 'E':	/* edit a module */
+		if (nent && ent[sel].type == T_MOD) {
+			static char ep[300];
+			snprintf(ep, sizeof(ep), "%s/%s", dir, ent[sel].name);
+			edit_run(ep);
+			ctrl_down = 0;	/* its release went to the editor */
+		}
+		break;
+	case 'n': case 'N':	/* Ctrl+N: a new module */
+		if (ctrl_down) {
+			edit_run(NULL);
+			ctrl_down = 0;
+		}
+		break;
 	case '0': case ' ': start_tone(0); break;
 	case '1': case '2': case '3': case '4': start_tone(code); break;
 	}
@@ -1244,7 +1254,7 @@ int main(void)
 	load_dir();
 	{
 		uint32_t fr, big;
-		mem_free(&fr, &big);
+		heap_free(&fr, &big);
 		snprintf(status, sizeof(status), "Largest file that fits in RAM: %lu KB", (unsigned long)(big / 1024));
 	}
 	battery = kbd_battery();
@@ -1257,6 +1267,10 @@ int main(void)
 		uint32_t t = now_ms();
 		while (kbd_read(&code, &state)) {
 			last_key_ms = t;	/* t, not now_ms(): later than t, t - last_key_ms would wrap round */
+			if (code == KC_CTRL) {
+				ctrl_down = state == KS_PRESSED || state == KS_HOLD;
+				continue;
+			}
 			if (state == KS_PRESSED ||
 			    (state == KS_HOLD && (code == KC_UP || code == KC_DOWN || code == '+' || code == '-'))) {
 				key(code);

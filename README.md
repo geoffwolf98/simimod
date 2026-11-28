@@ -5,10 +5,16 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.6.1 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
+Version 0.7.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## Changes
 
+* 0.7.0: the module editor, a tracker: E on a .MOD edits it, Ctrl+N
+  makes a new one. Pattern grid with note entry from the keyboard,
+  effects in hex, copy and paste of patterns, live playback following
+  the cursor, notes heard as typed; song order screen; samples screen
+  with built-in waveforms (sine, square, saw, triangle, pulse, noise),
+  volume and names; Ctrl+S saves.
 * 0.6.1: the idle switch-off no longer switches off at once (a time
   taken just after the loop's clock wrapped round when subtracted).
 * 0.6.0: .MID playback (format 0 and 1) with TinySoundFont, changed to
@@ -96,6 +102,8 @@ Keys:
 | Esc or Backspace | up a folder |
 | P | back to the now-playing screen |
 | C | the file's size and MD5 (compare with `md5sum` on a PC) |
+| E | edit the module (see "The editor") |
+| Ctrl+N | a new module |
 | + / - | volume (starts at 8 of 32, 16 = unchanged) |
 | 1 | 1 kHz tone, both channels |
 | 2 / 3 | 1 kHz, left only / right only (checks the channels) |
@@ -147,6 +155,39 @@ TestModFive.mod fit).
 The bottom lines show the sample rate, volume, how much of core 1 the
 sound takes, and "clicks": buffers that were not ready in time (should
 stay 0).
+
+## The editor
+
+E on a .MOD in the list opens it in the editor; Ctrl+N starts a new
+4-channel module (sample 1 a square wave). Three screens:
+
+* **Pattern** (the tracker grid): one row per line, for each channel
+  the note, the sample (2 hex digits) and the effect (3 hex digits).
+  Arrows move, PgUp/PgDn 16 rows, Tab the next channel. In the note
+  column the keyboard is a piano: Z S X D C V G B H N J M is one octave
+  (Z = C), Q 2 W 3 E R 5 T 6 Y 7 U the next; F1/F2 change the octave
+  (ProTracker has three, C-1 to B-3) and F3/F4 the sample notes are
+  written with. Sample and effect columns take 0-9 and A-F. Del clears,
+  Ins inserts a row, Backspace deletes one (in this channel). Enter
+  plays the note under the cursor. Ctrl+Up/Down go to the previous/next
+  position of the song; Ctrl+C / Ctrl+V copy and paste a whole pattern.
+* **Order** (Ctrl+O): the song's positions and the pattern each plays;
+  Left/Right change the pattern (one past the last makes a new one),
+  Ins adds a position, Del removes one, Enter edits it, T the title.
+* **Samples** (Ctrl+I): the 31 sample slots; 1 to 6 fill the slot with
+  a sine, square, saw, triangle, 25% pulse or noise; Left/Right volume;
+  Enter makes it the sample notes are written with; R renames; Del
+  clears.
+
+Space plays from the current position (the grid follows the player) or
+stops. Ctrl+S saves (a new module asks for a name; it goes in the folder
+shown). F5 shows the keys. Esc leaves (asking first if not saved). If
+the PicoCalc switches itself off while you edit, unsaved work is kept as
+`NAME.autosave.mod`.
+
+Effects (ProTracker): 0xy arpeggio, 1xx/2xx slide up/down, 3xx slide to
+note, 4xy vibrato, Axy volume slide, Bxx jump to position, Cxx volume
+(00-40), Dxx next pattern at row, Fxx speed (01-1F) or tempo (20-FF).
 
 ## MIDI and SoundFonts
 
@@ -217,7 +258,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.6.1.uf2
+    cp build-pico/simimod.uf2 simimod-0.7.0.uf2
 
 PC test (any Linux with gcc):
 
@@ -229,12 +270,13 @@ PC test (any Linux with gcc):
 
 ## Layout
 
-* `pico/`: the PicoCalc side: `main.c` (the app), `audio.c` (PWM + DMA
+* `pico/`: the PicoCalc side: `main.c` (the app), `edit.c` (the
+  editor's screens), `ui.h`, `audio.c` (PWM + DMA
   sound), `ftp_net.c` and `lwipopts.h` (Wi-Fi and TCP for FTP mode),
   `diskio_sd.c` (FatFs to the SD card), `sfflash.c` (the SoundFont in
   flash), and from PicoWikiGuide `lcd.c`, `kbd.c`, `sd.c`.
 * `src/`: code that does not touch the hardware: `ftpd.c` (the FTP
-  server), `midiplay.c` (.MID playback), `basicfont.c`, `modplay.c` (.MOD
+  server), `modedit.c` (editing a module in place), `midiplay.c` (.MID playback), `basicfont.c`, `modplay.c` (.MOD
   playback), `sidplay.c` (.SID playback), `songlen.c` (Songlengths.md5),
   `md5.c`, `store.c` (whole files over FatFs), `lencache.c` (song
   length cache), `tone.c` (test tones),
@@ -259,8 +301,8 @@ PC test (any Linux with gcc):
 
 ## Next
 
-1. A MOD editor.
-2. Big modules in PSRAM, pattern view, play a whole folder, screen off while
+1. Editor: loading samples from other modules or WAV files, more
+   than 4 channels for new modules, undo. Big modules in PSRAM, pattern view, play a whole folder, screen off while
    playing, battery switch-off.
 
 ## Licence

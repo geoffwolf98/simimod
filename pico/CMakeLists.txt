@@ -22,6 +22,7 @@ include_directories(${TOP}/src ${TOP}/fonts ${TOP}/third_party/micromod ${TOP}/t
 add_executable(simimod
 	main.c audio.c lcd.c kbd.c sd.c diskio_sd.c ftp_net.c ${TOP}/src/ftpd.c
 	sfflash.c ${TOP}/src/midiplay.c ${TOP}/src/basicfont.c
+	edit.c ${TOP}/src/modedit.c
 	${TOP}/src/store.c ${TOP}/src/lencache.c
 	${TOP}/third_party/fatfs/ff.c ${TOP}/third_party/fatfs/ffsystem.c ${TOP}/third_party/fatfs/ffunicode.c
 	${TOP}/src/tone.c ${TOP}/src/modplay.c ${TOP}/third_party/micromod/micromod.c
@@ -34,7 +35,7 @@ target_link_libraries(simimod pico_stdlib pico_multicore pico_flash pico_cyw43_a
 pico_enable_stdio_usb(simimod 0)
 pico_enable_stdio_uart(simimod 0)
 pico_add_extra_outputs(simimod)
-set_source_files_properties(main.c audio.c ${TOP}/src/tone.c ${TOP}/src/modplay.c ${TOP}/src/sidplay.c ${TOP}/src/md5.c ${TOP}/src/songlen.c ${TOP}/src/store.c ${TOP}/src/lencache.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+set_source_files_properties(main.c audio.c ${TOP}/src/tone.c ${TOP}/src/modplay.c ${TOP}/src/sidplay.c ${TOP}/src/md5.c ${TOP}/src/songlen.c ${TOP}/src/store.c ${TOP}/src/lencache.c edit.c ${TOP}/src/modedit.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 # cSID: float maths in single precision (the FPU), its own style of C
 set_source_files_properties(${TOP}/third_party/csid/csid.c PROPERTIES COMPILE_OPTIONS "-fsingle-precision-constant;-w")
 # TinySoundFont (inside midiplay.c): its own style of C
