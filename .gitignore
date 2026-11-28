@@ -1,2 +1,3 @@
 build-pico/
 *.uf2
+host/smwav

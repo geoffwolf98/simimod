@@ -1,9 +1,8 @@
 /*
  * simimod - music player for the ClockworkPi PicoCalc (Pico 2 / 2 W)
  *
- * 0.0.1: bring-up.  Screen, keyboard, battery, the SD card's SIMIMOD
- * folder (folders, .MOD, .SID, .MID), and the audio path with test
- * tones.  Playback of the files comes next.
+ * The file list of the SD card's SIMIMOD folder (folders, .MOD, .SID,
+ * .MID), .MOD playback with a now-playing screen, and test tones.
  */
 #include <stdio.h>
 #include <string.h>
@@ -21,10 +20,12 @@
 #include "sd.h"
 #include "audio.h"
 #include "tone.h"
+#include "modplay.h"
 
 #define MUSIC_DIR  "SIMIMOD"
 #define RATE       32000
 #define MAX_ENTRIES 256
+#define MAX_MOD    (400u * 1024u)	/* largest module loaded into RAM */
 
 /* what the shared code expects from a platform */
 zw_stats_t zw_stats;
@@ -56,6 +57,12 @@ static char status[128];
 static int battery = -1;
 static tone_t tone;
 static int tone_mode;			/* 0 off, else the key that started it */
+
+enum { S_LIST, S_PLAY };
+static int screen = S_LIST;
+static uint8_t *mod_data;		/* the module playing (heap) */
+static int playing = -1;		/* entry playing, -1 none */
+static int paused;
 
 static const char *type_tag[] = { "DIR", "MOD", "SID", "MID" };
 
@@ -144,15 +151,9 @@ static void meter(int x, int y, int w, int level)
 		gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, x + 1, y + 1, fill - 2, 6, BLACK);
 }
 
-static void draw(void)
+static void top_bar(void)
 {
 	char s[160];
-	int i, y, l, r;
-
-	memset(fb, 0, sizeof(fb));
-	ov_clear();
-
-	/* top bar: name, folder, battery */
 	gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, 0, 0, SCREEN_W, TOP_H, BLACK);
 	txt(4, 13, FONT_SMALLL, "simimod " SM_VERSION, WHITE);
 	snprintf(s, sizeof(s), "/%s", dir);
@@ -161,7 +162,77 @@ static void draw(void)
 		snprintf(s, sizeof(s), "%d%%%s", battery & 0x7f, (battery & 0x80) ? "+" : "");
 		txt_right(SCREEN_W - 4, 13, FONT_SMALLL, s, WHITE);
 	}
+}
 
+/* the audio figures, meters and status from y */
+static void audio_panel(int y)
+{
+	char s[160];
+	int l, r;
+	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, y, SCREEN_W, BLACK);
+	audio_levels(&l, &r);
+	snprintf(s, sizeof(s), "%lu Hz  vol %d/%d  core1 %d%%  clicks %lu", (unsigned long)audio_rate(),
+		 audio_volume(), AUDIO_VOL_MAX, audio_load(), (unsigned long)audio_underruns());
+	txt(4, y + 14, FONT_SMALLL, s, BLACK);
+	txt(4, y + 30, FONT_SMALLL, "L", BLACK);
+	meter(16, y + 22, 130, l);
+	txt(160, y + 30, FONT_SMALLL, "R", BLACK);
+	meter(172, y + 22, 130, r);
+	txt(4, y + 46, FONT_SMALLL, status, BLACK);
+}
+
+static void draw_play(void)
+{
+	char s[160];
+	modplay_info_t mi;
+	int y = TOP_H + 26, w;
+
+	modplay_info(&mi);
+	txt(8, y, FONT_TITLEL, mi.title[0] ? mi.title : ent[playing].name, BLACK);
+	y += 22;
+	snprintf(s, sizeof(s), "%s   MOD, %d channels", ent[playing].name, mi.channels);
+	txt(8, y, FONT_SMALLL, s, BLACK);
+	y += 34;
+	snprintf(s, sizeof(s), "%lu:%02lu / %lu:%02lu", (unsigned long)(mi.played_ms / 60000),
+		 (unsigned long)(mi.played_ms / 1000 % 60), (unsigned long)(mi.length_ms / 60000),
+		 (unsigned long)(mi.length_ms / 1000 % 60));
+	txt(8, y, FONT_TITLEL, s, BLACK);
+	if (paused)
+		txt_right(SCREEN_W - 8, y, FONT_TITLEL, "PAUSED", BLACK);
+	y += 12;
+	/* progress through the song */
+	w = mi.length_ms ? (int)((uint64_t)(SCREEN_W - 16) * ZW_MIN(mi.played_ms, mi.length_ms) / mi.length_ms) : 0;
+	gfx_rect(fb, SCREEN_STRIDE, SCREEN_H, 8, y, SCREEN_W - 16, 10, BLACK);
+	if (w > 2)
+		gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, 9, y + 1, w - 2, 8, BLACK);
+	y += 34;
+	snprintf(s, sizeof(s), "Position %d of %d    Row %d", mi.seq_pos + 1, mi.seq_len, mi.row);
+	txt(8, y, FONT_TEXTL, s, BLACK);
+	y += 22;
+	snprintf(s, sizeof(s), "Stereo blend %d%%  (S: hard / soft / mono)", modplay_blend());
+	txt(8, y, FONT_SMALLL, s, BLACK);
+	y += 18;
+	txt(8, y, FONT_SMALLL, "At the end it goes on to the next file.", BLACK);
+
+	audio_panel(FOOT_Y);
+	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Space pause  Left/Right position  Up/Down track", BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  S stereo  Esc list (keeps playing)", BLACK);
+}
+
+static void draw(void)
+{
+	char s[160];
+	int i, y;
+
+	memset(fb, 0, sizeof(fb));
+	ov_clear();
+	top_bar();
+	if (screen == S_PLAY && playing >= 0) {
+		draw_play();
+		lcd_present(fb);
+		return;
+	}
 	/* the list */
 	y = LIST_Y;
 	if (!card_ok) {
@@ -178,7 +249,7 @@ static void draw(void)
 			gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, 0, ry, SCREEN_W, ROW_H, BLACK);
 			c = WHITE;
 		}
-		txt(8, ry + 15, FONT_SMALLL, type_tag[e->type], c);
+		txt(8, ry + 15, FONT_SMALLL, top + i == playing ? (paused ? "||" : ">>") : type_tag[e->type], c);
 		snprintf(s, sizeof(s), "%s%s", e->name, e->type == T_DIR ? "/" : "");
 		txt(44, ry + 15, FONT_TEXTL, s, c);
 		if (e->type != T_DIR) {
@@ -192,22 +263,11 @@ static void draw(void)
 		gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, SCREEN_W - 3, ty, 2, th, BLACK);
 	}
 
-	/* audio state */
-	y = FOOT_Y;
-	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, y, SCREEN_W, BLACK);
-	audio_levels(&l, &r);
-	snprintf(s, sizeof(s), "%lu Hz  vol %d/%d  core1 %d%%  clicks %lu", (unsigned long)audio_rate(),
-		 audio_volume(), AUDIO_VOL_MAX, audio_load(), (unsigned long)audio_underruns());
-	txt(4, y + 14, FONT_SMALLL, s, BLACK);
-	txt(4, y + 30, FONT_SMALLL, "L", BLACK);
-	meter(16, y + 22, 130, l);
-	txt(160, y + 30, FONT_SMALLL, "R", BLACK);
-	meter(172, y + 22, 130, r);
-	txt(4, y + 46, FONT_SMALLL, status, BLACK);
+	audio_panel(FOOT_Y);
 
 	/* keys */
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
-	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  Esc up  +/- volume  Shift+M loader", BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  Esc up  P playing  +/- volume  Shift+M loader", BLACK);
 	txt(4, SCREEN_H - 5, FONT_SMALLL, "Tones: 1 both  2 left  3 right  4 L440/R660  0 stop", BLACK);
 	lcd_present(fb);
 }
@@ -224,10 +284,23 @@ static void loader_menu(void)
 		tight_loop_contents();
 }
 
+/* stop whatever plays and free the module */
+static void stop_all(void)
+{
+	audio_set_source(NULL, NULL);	/* returns once core 1 has let go */
+	tone_mode = 0;
+	paused = 0;
+	playing = -1;
+	free(mod_data);
+	mod_data = NULL;
+}
+
 static void start_tone(int key)
 {
 	int amp = 16384;	/* -6 dB */
-	audio_set_source(NULL, NULL);
+	stop_all();
+	if (screen == S_PLAY)
+		screen = S_LIST;
 	memset(&tone, 0, sizeof(tone));
 	switch (key) {
 	case '1': tone_set(&tone, audio_rate(), 1000, 1000, amp); strcpy(status, "Tone: 1 kHz, both"); break;
@@ -235,12 +308,107 @@ static void start_tone(int key)
 	case '3': tone_set(&tone, audio_rate(), 0, 1000, amp); strcpy(status, "Tone: 1 kHz, right only"); break;
 	case '4': tone_set(&tone, audio_rate(), 440, 660, amp); strcpy(status, "Tone: 440 Hz left, 660 Hz right"); break;
 	default:
-		tone_mode = 0;
 		strcpy(status, "Stopped");
 		return;
 	}
 	tone_mode = key;
 	audio_set_source(tone_render, &tone);
+}
+
+/* load and play entry i (a .MOD); 0 ok */
+static int play_entry(int i)
+{
+	entry_t *e = &ent[i];
+	fat_file_t f;
+	char path[128];
+	int r;
+
+	stop_all();
+	if (e->type != T_MOD) {
+		snprintf(status, sizeof(status), "%s: %s playback is not in this build yet", e->name,
+			 type_tag[e->type]);
+		return -1;
+	}
+	if (e->size > MAX_MOD) {
+		snprintf(status, sizeof(status), "%s: too big (%lu KB, %u KB at most)", e->name,
+			 (unsigned long)(e->size / 1024), MAX_MOD / 1024);
+		return -1;
+	}
+	snprintf(status, sizeof(status), "Loading %s...", e->name);
+	draw();
+	snprintf(path, sizeof(path), "%s/%s", dir, e->name);
+	memset(&f, 0, sizeof(f));
+	if (fat_lookup(&vol, path, &f) < 0 || fat_build_extents(&vol, &f, NULL, NULL) < 0) {
+		fat_close(&f);
+		snprintf(status, sizeof(status), "%s: cannot open", e->name);
+		return -1;
+	}
+	mod_data = malloc(f.size ? f.size : 1);
+	if (!mod_data) {
+		fat_close(&f);
+		snprintf(status, sizeof(status), "%s: not enough memory", e->name);
+		return -1;
+	}
+	r = fat_read(&vol, &f, 0, mod_data, f.size);
+	fat_close(&f);
+	if (r < 0) {
+		stop_all();
+		snprintf(status, sizeof(status), "%s: read error", e->name);
+		return -1;
+	}
+	if (modplay_open(mod_data, f.size, audio_rate()) < 0) {
+		stop_all();
+		snprintf(status, sizeof(status), "%s: not a module micromod knows", e->name);
+		return -1;
+	}
+	playing = i;
+	status[0] = 0;
+	audio_set_source(modplay_render, NULL);
+	return 0;
+}
+
+/* the next (dir +1) or previous (-1) playable file after entry i;
+ * -1 if there is none */
+static int find_track(int i, int step)
+{
+	int k;
+	for (k = i + step; k >= 0 && k < nent; k += step)
+		if (ent[k].type == T_MOD)
+			return k;
+	return -1;
+}
+
+static void track(int step)
+{
+	int k;
+	if (playing < 0)
+		return;
+	k = find_track(playing, step);
+	if (k < 0)
+		return;
+	sel = k;
+	if (play_entry(k) < 0)
+		screen = S_LIST;
+}
+
+static void pause_toggle(void)
+{
+	if (playing < 0)
+		return;
+	paused = !paused;
+	audio_set_source(paused ? NULL : modplay_render, NULL);
+}
+
+static void move_position(int step)
+{
+	modplay_info_t mi;
+	if (playing < 0)
+		return;
+	modplay_info(&mi);
+	audio_set_source(NULL, NULL);
+	modplay_set_position(mi.seq_pos + step);
+	if (!paused)
+		audio_set_source(modplay_render, NULL);
 }
 
 static void enter(void)
@@ -252,14 +420,15 @@ static void enter(void)
 	if (e->type == T_DIR) {
 		size_t n = strlen(dir);
 		if (n + 1 + strlen(e->name) < sizeof(dir)) {
+			stop_all();	/* entries move: the list index would be wrong */
 			snprintf(dir + n, sizeof(dir) - n, "/%s", e->name);
 			status[0] = 0;
 			load_dir();
 		}
 		return;
 	}
-	snprintf(status, sizeof(status), "%s: %s playback is not in this build yet", e->name,
-		 type_tag[e->type]);
+	if (play_entry(sel) == 0)
+		screen = S_PLAY;
 }
 
 static void up(void)
@@ -270,6 +439,7 @@ static void up(void)
 	{
 		char was[13];
 		int i;
+		stop_all();
 		strncpy(was, p + 1, sizeof(was) - 1);
 		was[sizeof(was) - 1] = 0;
 		*p = 0;
@@ -283,8 +453,36 @@ static void up(void)
 	}
 }
 
+static void key_play(int code)
+{
+	switch (code) {
+	case ' ': pause_toggle(); break;
+	case KC_LEFT: move_position(-1); break;
+	case KC_RIGHT: move_position(1); break;
+	case KC_UP: track(-1); break;
+	case KC_DOWN: track(1); break;
+	case KC_ESC: case KC_BS: screen = S_LIST; break;
+	case 's': case 'S': {
+		int b = modplay_blend();
+		modplay_set_blend(b == 0 ? 25 : b == 25 ? 50 : 0);
+		break;
+	}
+	case '0': stop_all(); screen = S_LIST; strcpy(status, "Stopped"); break;
+	}
+}
+
 static void key(int code)
 {
+	/* both screens */
+	switch (code) {
+	case '+': case '=': audio_set_volume(audio_volume() + 1); return;
+	case '-': case '_': audio_set_volume(audio_volume() - 1); return;
+	case 'M': loader_menu(); return;		/* Shift+M */
+	}
+	if (screen == S_PLAY) {
+		key_play(code);
+		return;
+	}
 	switch (code) {
 	case KC_UP: if (sel > 0) sel--; break;
 	case KC_DOWN: if (sel < nent - 1) sel++; break;
@@ -294,11 +492,9 @@ static void key(int code)
 	case KC_END: sel = nent ? nent - 1 : 0; break;
 	case KC_ENTER: enter(); break;
 	case KC_ESC: case KC_BS: up(); break;
-	case '+': case '=': audio_set_volume(audio_volume() + 1); break;
-	case '-': case '_': audio_set_volume(audio_volume() - 1); break;
+	case 'p': case 'P': if (playing >= 0) screen = S_PLAY; break;
 	case '0': case ' ': start_tone(0); break;
 	case '1': case '2': case '3': case '4': start_tone(code); break;
-	case 'M': loader_menu(); break;		/* Shift+M */
 	}
 	if (sel < top)
 		top = sel;
@@ -342,8 +538,30 @@ int main(void)
 			battery = kbd_battery();
 			dirty = 1;
 		}
-		/* meters move while something plays */
-		if (tone_mode && t - last_draw >= 100)
+		/* end of the song: on to the next one, or stop */
+		if (playing >= 0 && !paused) {
+			modplay_info_t mi;
+			modplay_info(&mi);
+			if (mi.ended) {
+				int k = find_track(playing, 1);
+				if (k < 0) {
+					stop_all();
+					screen = S_LIST;
+					strcpy(status, "End of the folder");
+				} else {
+					sel = k;
+					if (play_entry(k) < 0)
+						screen = S_LIST;
+				}
+				if (sel < top)
+					top = sel;
+				if (sel >= top + LIST_N)
+					top = sel - LIST_N + 1;
+				dirty = 1;
+			}
+		}
+		/* meters and time move while something plays */
+		if ((tone_mode || (playing >= 0 && !paused)) && t - last_draw >= 100)
 			dirty = 1;
 		if (dirty) {
 			draw();

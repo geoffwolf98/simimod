@@ -5,11 +5,16 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.0.2 (28 Nov 2026): bring-up. The file browser and the audio
-path with test tones work; playing the files does not yet.
+Version 0.1.0 (28 Nov 2026): .MOD playback. SID and MIDI come later.
 
 ## Changes
 
+* 0.1.0: .MOD playback (micromod: ProTracker and compatible, 4 to 32
+  channels) from the card, up to 400 KB a module (it is loaded into
+  RAM). Now-playing screen: title, time and length, progress bar,
+  position and row, stereo blend. At the end of a song it goes on to
+  the next .MOD in the folder. PC test program `host/smwav` (module to
+  WAV through the same code).
 * 0.0.2: the status line no longer overlaps the key help (one list row
   fewer).
 * 0.0.1: first build. Screen, keyboard, battery, file list of the
@@ -31,14 +36,32 @@ Keys:
 | Key | Does |
 |---|---|
 | Up / Down, PgUp / PgDn, Home / End | move in the list |
-| Enter | open a folder (files: not yet) |
+| Enter | open a folder, or play the file |
 | Esc or Backspace | up a folder |
+| P | back to the now-playing screen |
 | + / - | volume (starts at 8 of 32, 16 = unchanged) |
 | 1 | 1 kHz tone, both channels |
 | 2 / 3 | 1 kHz, left only / right only (checks the channels) |
 | 4 | 440 Hz left, 660 Hz right |
 | 0 or Space | stop |
 | Shift+M | back to the UF2 loader's menu |
+
+On the now-playing screen:
+
+| Key | Does |
+|---|---|
+| Space | pause / go on |
+| Left / Right | previous / next position in the song |
+| Up / Down | previous / next file in the folder |
+| S | stereo blend: hard (Amiga) left/right, soft (25%), mono |
+| 0 | stop |
+| Esc | back to the list (it keeps playing; `>>` marks it) |
+| + / - | volume |
+
+Modules bigger than about 400 KB do not fit in RAM yet (the PicoCalc's
+8 MB PSRAM may be used for them later). Free test modules: the `songs`
+folder of github.com/martincameron/micromod (Strange.mod and
+TestModFive.mod fit; rename to 8.3).
 
 The bottom lines show the sample rate, volume, how much of core 1 the
 sound takes, and "clicks": buffers that were not ready in time (should
@@ -64,24 +87,32 @@ Needs the Pico SDK 2.x and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.0.2.uf2
+    cp build-pico/simimod.uf2 simimod-0.1.0.uf2
+
+PC test (any Linux with gcc):
+
+    make -C host
+    host/smwav SONG.MOD out.wav          # whole song, 32 kHz
+    host/smwav SONG.MOD out.wav 32000 30 # first 30 s
 
 ## Layout
 
 * `pico/`: the PicoCalc side: `main.c` (the app), `audio.c` (PWM + DMA
   sound), and from PicoWikiGuide `lcd.c`, `kbd.c`, `sd.c`.
-* `src/`: code that does not touch the hardware: `tone.c` (test tones),
+* `src/`: code that does not touch the hardware: `modplay.c` (.MOD
+  playback), `tone.c` (test tones),
   and from PicoWikiGuide the FAT32 reader, block cache, fonts and
   drawing.
 * `fonts/`: the built-in fonts (from PicoWikiGuide).
+* `third_party/micromod/`: Martin Cameron's micromod (BSD licence, see
+  its `LICENCE.txt`), with a small addition for the position shown.
+* `host/`: PC test programs.
 
 ## Next
 
-1. MOD playback (micromod) from the card, a now-playing screen.
-2. A PC build that writes the sound to WAV files for tests.
-3. SID (cSID or TinySID), then MIDI (TinySoundFont with a small
+1. SID (cSID or TinySID), then MIDI (TinySoundFont with a small
    SoundFont in flash).
-4. Long file names, pattern view, play a whole folder, screen off while
+2. Long file names, big modules in PSRAM, pattern view, play a whole folder, screen off while
    playing, battery switch-off.
 
 ## Licence
