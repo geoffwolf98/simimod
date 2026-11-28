@@ -29,4 +29,11 @@ Changed for simimod (each place is marked "simimod"):
   with them set the output was checked to be the same, bit for bit, on
   the same modules.
 
+* src/common.h, mix_all.h, mix_all.c, mixer.c: on the PicoCalc
+  (SIMIMOD_PICO), the stereo linear mixers and the soft mixer are
+  placed in RAM.
+* src/period.c: on the PicoCalc, the period and pitch bend maths uses
+  exp2f/log2f (the FPU) instead of double pow/log; the output differs
+  from libxmp's by a few units in 32768 at most.
+
 Not included: win32.c, and everything outside the lite build.

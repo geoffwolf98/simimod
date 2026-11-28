@@ -53,7 +53,7 @@ static inline int soft_clip(int x)
 	return x;
 }
 
-static void fill(int b)
+static void __not_in_flash_func(fill)(int b)
 {
 	uint32_t gen = gen_req;
 	src_t *sp = cur;
@@ -87,7 +87,7 @@ static void fill(int b)
 
 /* DMA IRQ 1, handled on core 1: buffer i has been sent, the other one
  * is playing now */
-static void dma_irq(void)
+static void __not_in_flash_func(dma_irq)(void)
 {
 	int i;
 	for (i = 0; i < 2; ++i) {

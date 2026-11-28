@@ -8,7 +8,7 @@
 
 /* release number: shown in the top bar */
 #define PWG_VERSION SM_VERSION
-#define SM_VERSION "0.9.1"
+#define SM_VERSION "0.9.2"
 
 #include <stdint.h>
 #include <stddef.h>

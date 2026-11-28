@@ -92,7 +92,7 @@ static void downmix_int_8bit(int8 *LIBXMP_RESTRICT dest,
 
 
 /* Downmix 32bit samples to 16bit, signed or unsigned, mono or stereo output */
-static void downmix_int_16bit(int16 *LIBXMP_RESTRICT dest,
+SIMIMOD_RAM static void downmix_int_16bit(int16 *LIBXMP_RESTRICT dest,
 			      const int32 *src, int num, int amp, unsigned offs)
 {
 	int smp;
@@ -145,7 +145,7 @@ static void anticlick(struct mixer_voice *vi)
 }
 
 /* Ok, it's messy, but it works :-) Hipolito */
-static void do_anticlick(struct context_data *ctx, int voc, int32 *buf, int count)
+SIMIMOD_RAM static void do_anticlick(struct context_data *ctx, int voc, int32 *buf, int count)
 {
 	struct player_data *p = &ctx->p;
 	struct mixer_data *s = &ctx->s;
@@ -194,7 +194,7 @@ static void do_anticlick(struct context_data *ctx, int voc, int32 *buf, int coun
 	}
 }
 
-static void set_sample_end(struct context_data *ctx, int voc, int end)
+SIMIMOD_RAM static void set_sample_end(struct context_data *ctx, int voc, int end)
 {
 	struct player_data *p = &ctx->p;
 	struct module_data *m = &ctx->m;
@@ -354,7 +354,7 @@ static void adjust_voice_end(struct context_data *ctx, struct mixer_voice *vi,
 	}
 }
 
-static int loop_reposition(struct context_data *ctx, struct mixer_voice *vi,
+SIMIMOD_RAM static int loop_reposition(struct context_data *ctx, struct mixer_voice *vi,
 			   struct xmp_sample *xxs, struct extra_sample_data *xtra)
 {
 	int loop_changed = !(vi->flags & SAMPLE_LOOP);
@@ -471,7 +471,7 @@ static void libxmp_mixer_prepare(struct context_data *ctx)
 /* Fill the output buffer calling one of the handlers. The buffer contains
  * sound for one tick (a PAL frame or 1/50s for standard vblank-timed mods)
  */
-void libxmp_mixer_softmixer(struct context_data *ctx)
+SIMIMOD_RAM void libxmp_mixer_softmixer(struct context_data *ctx)
 {
 	struct player_data *p = &ctx->p;
 	struct mixer_data *s = &ctx->s;

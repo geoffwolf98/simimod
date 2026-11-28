@@ -1,6 +1,14 @@
 #ifndef LIBXMP_COMMON_H
 #define LIBXMP_COMMON_H
 
+/* simimod: on the PicoCalc the mixer's inner loops run from RAM, not
+ * flash (the flash also holds the samples they read) */
+#ifdef SIMIMOD_PICO
+#define SIMIMOD_RAM __attribute__((section(".time_critical.xmp"), noinline))
+#else
+#define SIMIMOD_RAM
+#endif
+
 /* band-aid for autotools: we aren't using autoheader.
  * See: https://github.com/libxmp/libxmp/issues/373 . */
 #ifdef AC_APPLE_UNIVERSAL_BUILD

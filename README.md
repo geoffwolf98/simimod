@@ -5,10 +5,15 @@ or 2 W: tracker modules (.MOD, .S3M, .XM, .IT), C64 SID tunes (.SID)
 and MIDI files (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.9.1 (28 Nov 2026).
+Version 0.9.2 (28 Nov 2026).
 
 ## Changes
 
+* 0.9.2: XM and IT use less of core 1, for modules with many channels
+  (clicks on a 40-channel IT): libxmp's mixing loops and simimod's
+  sound refill run from RAM instead of flash (which also holds the
+  samples), and libxmp's pitch maths uses the FPU (single precision)
+  instead of slow double precision.
 * 0.9.1: .S3M, .XM and .IT now load on the PicoCalc (0.9.0 said "not
   enough memory" for all of them: it gave libxmp no file handle).
 * 0.9.0: .S3M (Scream Tracker 3), .XM (FastTracker 2) and .IT
@@ -299,7 +304,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.9.1.uf2
+    cp build-pico/simimod.uf2 simimod-0.9.2.uf2
 
 PC test (any Linux with gcc):
 

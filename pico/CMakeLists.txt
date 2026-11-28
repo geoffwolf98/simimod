@@ -46,4 +46,5 @@ set_source_files_properties(${TOP}/third_party/csid/csid.c PROPERTIES COMPILE_OP
 # TinySoundFont (inside midiplay.c): its own style of C
 set_source_files_properties(${TOP}/src/midiplay.c PROPERTIES COMPILE_OPTIONS "-w")
 # libxmp-lite: its own style of C
-set_source_files_properties(${XMP_SRC} PROPERTIES COMPILE_DEFINITIONS "LIBXMP_CORE_PLAYER" COMPILE_OPTIONS "-w")
+set_source_files_properties(${XMP_SRC} PROPERTIES COMPILE_DEFINITIONS "LIBXMP_CORE_PLAYER;SIMIMOD_PICO" COMPILE_OPTIONS "-w")
+set_source_files_properties(${TOP}/src/xmplay.c PROPERTIES COMPILE_DEFINITIONS "SIMIMOD_PICO")

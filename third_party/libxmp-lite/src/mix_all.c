@@ -390,7 +390,7 @@ MIXER(monoout_stereo_16bit_linear)
 
 /* Handler for 8-bit mono samples, linear interpolated stereo output
  */
-MIXER(stereoout_mono_8bit_linear)
+MIXER_RAM(stereoout_mono_8bit_linear)
 {
     VAR_LINEAR_MONO(int8);
     VAR_STEREOOUT;
@@ -401,7 +401,7 @@ MIXER(stereoout_mono_8bit_linear)
 
 /* Handler for 16-bit mono samples, linear interpolated stereo output
  */
-MIXER(stereoout_mono_16bit_linear)
+MIXER_RAM(stereoout_mono_16bit_linear)
 {
     VAR_LINEAR_MONO(int16);
     VAR_STEREOOUT;
@@ -412,7 +412,7 @@ MIXER(stereoout_mono_16bit_linear)
 
 /* Handler for 8-bit stereo samples, linear interpolated stereo output
  */
-MIXER(stereoout_stereo_8bit_linear)
+MIXER_RAM(stereoout_stereo_8bit_linear)
 {
     VAR_LINEAR_STEREO(int8);
     VAR_STEREOOUT;
@@ -425,7 +425,7 @@ MIXER(stereoout_stereo_8bit_linear)
 
 /* Handler for 16-bit stereo samples, linear interpolated stereo output
  */
-MIXER(stereoout_stereo_16bit_linear)
+MIXER_RAM(stereoout_stereo_16bit_linear)
 {
     VAR_LINEAR_STEREO(int16);
     VAR_STEREOOUT;
@@ -504,7 +504,7 @@ MIXER(monoout_stereo_16bit_linear_filter)
 
 /* Handler for 8-bit mono samples, filtered linear interpolated stereo output
  */
-MIXER(stereoout_mono_8bit_linear_filter)
+MIXER_RAM(stereoout_mono_8bit_linear_filter)
 {
     VAR_LINEAR_MONO(int8);
     VAR_FILTER_MONO;
@@ -520,7 +520,7 @@ MIXER(stereoout_mono_8bit_linear_filter)
 
 /* Handler for 16-bit mono samples, filtered linear interpolated stereo output
  */
-MIXER(stereoout_mono_16bit_linear_filter)
+MIXER_RAM(stereoout_mono_16bit_linear_filter)
 {
     VAR_LINEAR_MONO(int16);
     VAR_FILTER_MONO;
@@ -536,7 +536,7 @@ MIXER(stereoout_mono_16bit_linear_filter)
 
 /* Handler for 8-bit stereo samples, filtered linear interpolated stereo output
  */
-MIXER(stereoout_stereo_8bit_linear_filter)
+MIXER_RAM(stereoout_stereo_8bit_linear_filter)
 {
     VAR_LINEAR_STEREO(int8);
     VAR_FILTER_STEREO;
@@ -552,7 +552,7 @@ MIXER(stereoout_stereo_8bit_linear_filter)
 
 /* Handler for 16-bit stereo samples, filtered linear interpolated stereo output
  */
-MIXER(stereoout_stereo_16bit_linear_filter)
+MIXER_RAM(stereoout_stereo_16bit_linear_filter)
 {
     VAR_LINEAR_STEREO(int16);
     VAR_FILTER_STEREO;

@@ -109,6 +109,9 @@ int xmplay_open_cb(void *priv, const xmplay_io_t *io, uint32_t rate)
 	return start(xmp_load_module_from_callbacks(ctx, priv, cb), rate);
 }
 
+#ifdef SIMIMOD_PICO	/* from RAM on the PicoCalc: the flash is busy with samples */
+__attribute__((section(".time_critical.xmplay"), noinline))
+#endif
 void xmplay_render(void *c, int16_t *lr, int frames)
 {
 	int b = blend;

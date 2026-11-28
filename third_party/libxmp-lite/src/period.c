@@ -189,7 +189,11 @@ double libxmp_note_to_period(struct context_data *ctx, int n, int f, double adj)
 		per = 8363.0 * pow(2, n / 12.0) / 32 + f;	/* Hz */
 		break;
 	default:
+#ifdef SIMIMOD_PICO	/* simimod: the FPU's single precision, not soft double */
+		per = PERIOD_BASE / exp2f((float)(d / 12));
+#else
 		per = PERIOD_BASE / pow(2, d / 12);		/* Amiga */
+#endif
 	}
 
 #ifndef LIBXMP_CORE_PLAYER
@@ -205,7 +209,11 @@ double libxmp_note_to_period(struct context_data *ctx, int n, int f, double adj)
 double libxmp_note_to_period_mix(int n, int b)
 {
 	double d = (double)n + (double)b / 12800;
+#ifdef SIMIMOD_PICO	/* simimod: as above */
+	return PERIOD_BASE / exp2f((float)(d / 12));
+#else
 	return PERIOD_BASE / pow(2, d / 12);
+#endif
 }
 
 /* Get note from period */
@@ -234,11 +242,19 @@ int libxmp_period_to_bend(struct context_data *ctx, double p, int n, double adj)
 		return 100 * (8 * (((240 - n) * 16) - p));
 	case PERIOD_CSPD:
 		d = libxmp_note_to_period(ctx, n, 0, adj);
+#ifdef SIMIMOD_PICO	/* simimod: as above */
+		return libxmp_round(153600.0f * log2f((float)(p / d)));
+#else
 		return libxmp_round(100.0 * (1536.0 / M_LN2) * log(p / d));
+#endif
 	default:
 		/* Amiga */
 		d = libxmp_note_to_period(ctx, n, 0, adj);
+#ifdef SIMIMOD_PICO
+		return libxmp_round(153600.0f * log2f((float)(d / p)));
+#else
 		return libxmp_round(100.0 * (1536.0 / M_LN2) * log(d / p));
+#endif
 	}
 }
 

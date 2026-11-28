@@ -11,6 +11,7 @@
  * bit 3: 0=unfiltered, 1=filtered
  */
 
+#define MIXER_RAM(f) SIMIMOD_RAM MIXER(f)	/* simimod */
 #define MIXER(f) static void libxmp_mix_##f(struct mixer_voice * LIBXMP_RESTRICT vi, \
 	int32 * LIBXMP_RESTRICT buffer, int count, int vl, int vr, int step, int ramp, \
 	int delta_l, int delta_r)
