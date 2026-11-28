@@ -18,7 +18,25 @@
 #include "sidplay.h"
 #include "midiplay.h"
 #include "xmplay.h"
-#include <malloc.h>
+#include "xmstore.h"
+
+extern void *(*libxmp_sample_store)(const void *, int);
+extern int (*libxmp_sample_owns)(const void *);
+extern void *(*libxmp_stream_open)(int len);
+extern int (*libxmp_stream_write)(const void *p, int len);
+extern int (*libxmp_stream_close)(void);
+static uint8_t *arena;
+static int fake_erase(uint32_t off) { memset(arena + off, 0xff, XMS_SECTOR); return 0; }
+static int fake_program(uint32_t off, const uint8_t *b)
+{
+	uint32_t i;
+	for (i = 0; i < XMS_SECTOR; ++i)
+		arena[off + i] &= b[i];	/* as flash: bits only go to 0 */
+	return 0;
+}
+static unsigned long cb_read(void *d, unsigned long sz, unsigned long n, void *f) { return fread(d, sz, n, f); }
+static int cb_seek(void *f, long o, int w) { return fseek(f, o, w); }
+static long cb_tell(void *f) { return ftell(f); }
 
 static void wr32(FILE *f, uint32_t v) { fputc(v, f); fputc(v >> 8, f); fputc(v >> 16, f); fputc(v >> 24, f); }
 static void wr16(FILE *f, uint16_t v) { fputc(v, f); fputc(v >> 8, f); }
@@ -54,19 +72,49 @@ int main(int argc, char **argv)
 		is_xm = dot && (!strcasecmp(dot, ".xm") || !strcasecmp(dot, ".it") || !strcasecmp(dot, ".s3m"));
 	}
 	if (is_xm) {
-		xmplay_info_t xi;
-		size_t h0 = mallinfo2().uordblks;
-		int r = xmplay_open(data, (uint32_t)len, rate);
-		if (r < 0) {
-			fprintf(stderr, "%s: cannot play (%d)\n", argv[1], r);
-			return 1;
-		}
-		free(data);	/* as on the PicoCalc: libxmp has its own copy */
+		free(data);	/* read through callbacks instead */
 		data = NULL;
+		/* as on the PicoCalc: read through callbacks, samples into a
+		 * flash-like store; loaded twice, so the second time finds the
+		 * samples already there and writes nothing */
+		xmplay_info_t xi;
+		int pass, r = 0;
+		static xms_dev_t d;
+		static FILE *xf;
+		d.cap = 1536u * 1024u;
+		arena = malloc(d.cap);
+		memset(arena, 0xff, d.cap);
+		d.base = arena;
+		d.erase = fake_erase;
+		d.program = fake_program;
+		libxmp_sample_owns = xmstore_owns;
+		for (pass = 0; pass < 2; ++pass) {
+			static const xmplay_io_t io = { cb_read, cb_seek, cb_tell };
+			xf = fopen(argv[1], "rb");
+			xmstore_begin(&d);
+			if (!getenv("SM_NOSTORE")) {
+				libxmp_sample_store = xmstore_put;
+				libxmp_stream_open = xmstore_open;
+				libxmp_stream_write = xmstore_write;
+				libxmp_stream_close = xmstore_close;
+			}
+			r = xmplay_open_cb(xf, &io, rate);
+			libxmp_sample_store = NULL;
+			libxmp_stream_open = NULL;
+			if (xmstore_end())
+				r = -99;
+			fclose(xf);
+			printf("load %d: %d, %lu KB of samples in the store, %lu KB written\n", pass + 1, r,
+			       (unsigned long)(xmstore_used() / 1024), (unsigned long)(xmstore_written() / 1024));
+			if (r < 0) {
+				fprintf(stderr, "%s: cannot play (%d)\n", argv[1], r);
+				return 1;
+			}
+		}
 		xmplay_info(&xi);
-		printf("%s \"%s\", %d channels, %d positions, %lu.%03lu s, heap %lu KB for a %ld KB file\n",
+		printf("%s \"%s\", %d channels, %d positions, %lu.%03lu s\n",
 		       xi.format, xi.title, xi.channels, xi.seq_len, (unsigned long)(xi.length_ms / 1000),
-		       (unsigned long)(xi.length_ms % 1000), (unsigned long)((mallinfo2().uordblks - h0) / 1024), len / 1024);
+		       (unsigned long)(xi.length_ms % 1000));
 	} else if (is_mid) {
 		extern const uint8_t basicfont[];
 		extern const uint32_t basicfont_len;

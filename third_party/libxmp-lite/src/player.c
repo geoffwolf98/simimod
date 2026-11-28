@@ -592,7 +592,9 @@ static void update_invloop(struct context_data *ctx, struct channel_data *xc)
 			xc->invloop.pos = 0;
 		}
 
-		if (xxs->data == NULL || lps >= len || lpe > len) {
+		extern int (*libxmp_sample_owns)(const void *);	/* simimod: not in flash */
+		if (xxs->data == NULL || lps >= len || lpe > len ||
+		    (libxmp_sample_owns != NULL && libxmp_sample_owns(xxs->data - 4))) {
 			return;
 		}
 

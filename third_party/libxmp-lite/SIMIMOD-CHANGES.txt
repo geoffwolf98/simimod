@@ -18,4 +18,15 @@ Changed for simimod (each place is marked "simimod"):
   RAM.  Output was checked to be the same, bit for bit, as unchanged
   libxmp-lite on 153 test modules.
 
+* src/loaders/sample.c, it_load.c, player.c: samples can be kept
+  somewhere other than the heap (simimod: spare flash).  Hooks
+  libxmp_sample_store / libxmp_sample_owns take a finished sample;
+  libxmp_stream_open / _write / _close take a big mono one a piece at a
+  time, converted as it goes (delta, sign, byte order, guard bytes as
+  before), so it never has to fit in RAM whole; IT's decompressor feeds
+  that a block (32 KB) at a time.  The invert-loop effect leaves samples
+  kept elsewhere alone.  With the hooks unset libxmp behaves as before;
+  with them set the output was checked to be the same, bit for bit, on
+  the same modules.
+
 Not included: win32.c, and everything outside the lite build.

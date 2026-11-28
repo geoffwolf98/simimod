@@ -792,6 +792,26 @@ static void *unpack_it_sample(struct xmp_sample *xxs,
 	return decbuf;
 }
 
+/* simimod: IT's decompressor as a source for libxmp_load_sample.  It is
+ * asked for whole blocks (32 KB of output), and each block of the
+ * format starts afresh, so pieces come out the same as all at once. */
+extern void *(*libxmp_stream_open)(int len);
+extern int (*libxmp_sample_src)(void *ctx, uint8 *dst, int len);
+extern void *libxmp_sample_src_ctx;
+struct it_src {
+	HIO_HANDLE *f;
+	uint8 *tmp;
+	int is16, it215;
+};
+
+static int it_src(void *ctx, uint8 *dst, int len)
+{
+	struct it_src *c = (struct it_src *)ctx;
+	if (c->is16)
+		return itsex_decompress16(c->f, (int16 *)dst, len / 2, c->tmp, TEMP_BUFFER_LEN, c->it215);
+	return itsex_decompress8(c->f, dst, len, c->tmp, TEMP_BUFFER_LEN, c->it215);
+}
+
 static int load_it_sample(struct module_data *m, int i, int start,
 			  int sample_mode, uint8 *tmpbuf, HIO_HANDLE *f)
 {
@@ -970,6 +990,22 @@ static int load_it_sample(struct module_data *m, int i, int start,
 				   i, xxs->len, min_size, left, left << 3);
 
 				force_sample_length(xxs, xtra, left << 3);
+			}
+
+			if (libxmp_stream_open != NULL && ~ish.flags & IT_SMP_STEREO) {
+				/* simimod: decompressed a block at a time
+				 * into the store, not whole into RAM */
+				struct it_src sc;
+				sc.f = f;
+				sc.tmp = tmpbuf;
+				sc.is16 = ish.flags & IT_SMP_16BIT;
+				sc.it215 = ish.convert & IT_CVT_DIFF;
+				libxmp_sample_src = it_src;
+				libxmp_sample_src_ctx = &sc;
+				ret = libxmp_load_sample(m, NULL, SAMPLE_FLAG_NOLOAD | cvt,
+						  &mod->xxs[i], NULL);
+				libxmp_sample_src = NULL;
+				return ret < 0 ? -1 : 0;
 			}
 
 			decbuf = unpack_it_sample(xxs, &ish, tmpbuf, f);

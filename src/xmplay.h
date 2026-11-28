@@ -11,6 +11,13 @@
 
 /* 0 ok; ZW_EFORMAT not a module it knows; ZW_ENOMEM */
 int xmplay_open(const uint8_t *data, uint32_t len, uint32_t rate);
+/* the same, reading the file through these (fread-like read) */
+typedef struct xmplay_io {
+	unsigned long (*read)(void *dest, unsigned long size, unsigned long n, void *priv);
+	int (*seek)(void *priv, long offset, int whence);
+	long (*tell)(void *priv);
+} xmplay_io_t;
+int xmplay_open_cb(void *priv, const xmplay_io_t *io, uint32_t rate);
 void xmplay_close(void);
 /* an audio_source_t (ctx unused) */
 void xmplay_render(void *ctx, int16_t *lr, int frames);

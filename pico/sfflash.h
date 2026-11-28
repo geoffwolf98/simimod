@@ -31,6 +31,13 @@ const uint8_t *flashslot_find(int slot, const char *name, uint32_t size, uint32_
 const uint8_t *flashslot_copy(int slot, const char *path, const char *name, uint32_t size, uint32_t date,
 			      int (*prog)(uint32_t done, uint32_t total), uint32_t *len);
 
+/* the area as raw space, after its header sector (whole sectors), for
+ * libxmp's samples; erasing any of it first erases the header, so the
+ * file it held is no longer found */
+const uint8_t *flashslot_area(int slot, uint32_t *cap);
+int flashslot_erase_sector(int slot, uint32_t off);
+int flashslot_program_sector(int slot, uint32_t off, const uint8_t *data);
+
 /* the SoundFont area, as before */
 #define sfflash_max() flashslot_max(FLASH_FONT)
 #define sfflash_find(n, s, d, l) flashslot_find(FLASH_FONT, n, s, d, l)

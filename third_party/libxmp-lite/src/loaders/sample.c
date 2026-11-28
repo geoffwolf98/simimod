@@ -178,6 +178,111 @@ static void convert_stereo_interleaved(void * LIBXMP_RESTRICT _out,
 }
 
 
+/* simimod: where sample data may live instead of the heap (spare flash).
+ * store gets the whole block (4 guard bytes, the sample, the extra
+ * bytes after it) and returns where it put it, or NULL to keep it here.
+ * owns says whether a pointer is one store gave, so it is not freed. */
+void *(*libxmp_sample_store)(const void *block, int len);
+int (*libxmp_sample_owns)(const void *block);
+
+/* simimod: big mono samples are streamed to the store a piece at a time
+ * (converted as they go), so a sample never has to fit in RAM whole.
+ * libxmp_sample_src, set by a loader around one call with
+ * SAMPLE_FLAG_NOLOAD and no buffer, makes the raw bytes (IT's
+ * decompressor); otherwise they come from the file. */
+void *(*libxmp_stream_open)(int len);
+int (*libxmp_stream_write)(const void *p, int len);
+int (*libxmp_stream_close)(void);
+int (*libxmp_sample_src)(void *ctx, uint8 *dst, int len);
+void *libxmp_sample_src_ctx;
+
+#define STREAM_MIN   16384
+#define STREAM_CHUNK 32768	/* one IT compression block, 8 or 16 bit */
+
+/* 1: not streamed (do it the usual way), 0 done, -1 failed */
+static int load_sample_stream(HIO_HANDLE *f, int flags, struct xmp_sample *xxs,
+			      int bytelen, int extralen, int framelen)
+{
+	uint8 *buf, *blk, g[8], e[16];
+	int is16 = xxs->flg & XMP_SAMPLE_16BIT;
+	int done = 0, i, err = 0;
+	uint16 acc16 = 0;
+	uint8 acc8 = 0;
+
+	if (libxmp_stream_open == NULL || (xxs->flg & XMP_SAMPLE_STEREO) ||
+	    bytelen < STREAM_MIN || (flags & SAMPLE_FLAG_NOLOAD && libxmp_sample_src == NULL))
+		return 1;
+	buf = (uint8 *) malloc(STREAM_CHUNK);
+	if (buf == NULL)
+		return 1;
+	blk = (uint8 *) libxmp_stream_open(bytelen + extralen + 4);
+	if (blk == NULL) {
+		free(buf);
+		return 1;
+	}
+	while (done < bytelen) {
+		int n = bytelen - done < STREAM_CHUNK ? bytelen - done : STREAM_CHUNK;
+		if (flags & SAMPLE_FLAG_NOLOAD) {
+			memset(buf, 0, n);
+			libxmp_sample_src(libxmp_sample_src_ctx, buf, n);
+		} else {
+			int x = hio_read(buf, 1, n, f);
+			if (x != n)
+				memset(buf + x, 0, n - x);
+		}
+		/* as below, in the same order */
+		if (is16) {
+#ifdef WORDS_BIGENDIAN
+			if (~flags & SAMPLE_FLAG_BIGEND)
+				convert_endian(buf, n / 2);
+#else
+			if (flags & SAMPLE_FLAG_BIGEND)
+				convert_endian(buf, n / 2);
+#endif
+		}
+		if (flags & SAMPLE_FLAG_DIFF) {
+			if (is16) {
+				uint16 *w = (uint16 *)buf;
+				for (i = 0; i < n / 2; i++)
+					w[i] = acc16 = (uint16)(w[i] + acc16);
+			} else {
+				for (i = 0; i < n; i++)
+					buf[i] = acc8 = (uint8)(buf[i] + acc8);
+			}
+		} else if (flags & SAMPLE_FLAG_8BDIFF) {
+			for (i = 0; i < n; i++)
+				buf[i] = acc8 = (uint8)(buf[i] + acc8);
+		}
+		if (flags & SAMPLE_FLAG_UNS)
+			convert_signal(buf, is16 ? n / 2 : n, is16);
+		if (done == 0) {	/* the guard bytes before: from the first frame */
+			for (i = 0; i < framelen; i++)
+				g[4 + i] = buf[i];
+			for (i = -1; i >= -4; i--)
+				g[4 + i] = g[4 + framelen + i];
+			err |= libxmp_stream_write(g, 4);
+		}
+		err |= libxmp_stream_write(buf, n);
+		done += n;
+		if (done == bytelen)	/* the extra after: the last frame repeated */
+			for (i = 0; i < framelen; i++)
+				e[i] = buf[n - framelen + i];
+	}
+	free(buf);
+	for (i = 0; i < extralen; i++)
+		e[framelen + i] = e[i];
+	err |= libxmp_stream_write(e + framelen, extralen);
+	err |= libxmp_stream_close();
+	if (err)
+		return -1;
+	if (flags & SAMPLE_FLAG_FULLREP) {
+	    if (xxs->lps == 0 && xxs->len > xxs->lpe)
+		xxs->flg |= XMP_SAMPLE_LOOP_FULL;
+	}
+	xxs->data = blk + 4;
+	return 0;
+}
+
 int libxmp_load_sample(struct module_data *m, HIO_HANDLE *f, int flags, struct xmp_sample *xxs, const void *buffer)
 {
 	unsigned char *tmp = NULL;
@@ -305,6 +410,12 @@ int libxmp_load_sample(struct module_data *m, HIO_HANDLE *f, int flags, struct x
 			xxs->flg &= ~XMP_SAMPLE_SLOOP_BIDIR;
 	}
 
+	{	/* simimod */
+		int r = load_sample_stream(f, flags, xxs, bytelen, extralen, framelen);
+		if (r <= 0)
+			return r;
+	}
+
 	/* add guard bytes before the buffer for higher order interpolation */
 	xxs->data = (unsigned char *) malloc(bytelen + extralen + 4);
 	if (xxs->data == NULL) {
@@ -327,7 +438,10 @@ int libxmp_load_sample(struct module_data *m, HIO_HANDLE *f, int flags, struct x
 		dest = tmp;
 	}
 
-	if (flags & SAMPLE_FLAG_NOLOAD) {
+	if ((flags & SAMPLE_FLAG_NOLOAD) && buffer == NULL && libxmp_sample_src != NULL) {
+		memset(dest, 0, bytelen);	/* simimod: from the loader's source */
+		libxmp_sample_src(libxmp_sample_src_ctx, dest, bytelen);
+	} else if (flags & SAMPLE_FLAG_NOLOAD) {
 		memcpy(dest, buffer, bytelen);
 	} else
 #ifndef LIBXMP_CORE_PLAYER
@@ -416,6 +530,14 @@ int libxmp_load_sample(struct module_data *m, HIO_HANDLE *f, int flags, struct x
 	}
 
 	free(tmp);
+	if (libxmp_sample_store != NULL) {	/* simimod */
+		unsigned char *at = (unsigned char *)
+			libxmp_sample_store(xxs->data - 4, bytelen + extralen + 4);
+		if (at != NULL) {
+			free(xxs->data - 4);
+			xxs->data = at + 4;
+		}
+	}
 	return 0;
 
     err2:
@@ -428,7 +550,8 @@ int libxmp_load_sample(struct module_data *m, HIO_HANDLE *f, int flags, struct x
 void libxmp_free_sample(struct xmp_sample *s)
 {
 	if (s->data) {
-		free(s->data - 4);
+		if (libxmp_sample_owns == NULL || !libxmp_sample_owns(s->data - 4))	/* simimod */
+			free(s->data - 4);
 		s->data = NULL;		/* prevent double free in PCM load error */
 	}
 }

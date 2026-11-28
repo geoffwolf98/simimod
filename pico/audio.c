@@ -21,6 +21,8 @@ static uint32_t buf[2][AUDIO_FRAMES];	/* CC words: B (right) << 16 | A (left) */
 static int16_t mix[AUDIO_FRAMES * 2];
 static int dch[2], dtimer, slice;
 static uint32_t rate_set;
+static uint16_t tim_x, tim_y;	/* the DMA timer's fraction, while running */
+static int held;
 
 /* the source: core 0 writes a slot and points cur at it; core 1 says
  * which change it has taken (gen_seen) once a fill with it is done, so
@@ -173,6 +175,8 @@ uint32_t audio_init(uint32_t rate)
 	dtimer = dma_claim_unused_timer(true);
 	timer_fraction(clk, rate, &x, &y);
 	dma_timer_set_fraction(dtimer, x, y);
+	tim_x = x;
+	tim_y = y;
 	rate_set = (uint32_t)((uint64_t)clk * x / y);
 
 	/* two channels, each chained to the other */
@@ -226,14 +230,33 @@ void audio_levels(int *l, int *r)
 uint32_t audio_underruns(void) { return underruns; }
 void audio_clear_underruns(void) { underruns = 0; }
 
-void audio_quiet(void)
+
+/* stop the sound cleanly while the flash is written: the buffers go to
+ * the mid level, and once the DMA is playing them its timer is stopped,
+ * so the PWM holds the mid level.  (With core 1 held by a flash write,
+ * nothing resets the DMA's read address, and it would run on past the
+ * buffers into whatever memory follows: the crackles.) */
+void audio_hold(void)
 {
 	int i;
 	audio_set_source(NULL, NULL);
-	/* both buffers to the mid level, so if core 1 is held (flash being
-	 * written) the DMA repeats silence, not the last bit of music */
+	if (held || !rate_set)
+		return;
 	for (i = 0; i < AUDIO_FRAMES; ++i)
 		buf[0][i] = buf[1][i] = (PWM_MID << 16) | PWM_MID;
 	peak_l = peak_r = 0;
+	sleep_ms(2 * AUDIO_FRAMES * 1000 / rate_set + 5);	/* both buffers played once */
+	dma_timer_set_fraction(dtimer, 0, 1);	/* no more requests: the DMA waits */
+	held = 1;
 }
+
+void audio_release(void)
+{
+	if (!held)
+		return;
+	held = 0;
+	underruns = 0;
+	dma_timer_set_fraction(dtimer, tim_x, tim_y);
+}
+
 int audio_load(void) { return load_pc; }

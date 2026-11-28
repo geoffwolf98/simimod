@@ -152,7 +152,7 @@ const uint8_t *flashslot_copy(int slot, const char *path, const char *name, uint
 		return NULL;
 	}
 	s->verified = 0;
-	audio_quiet();	/* core 1 is held while the flash is busy */
+	audio_hold();	/* core 1 is held while the flash is busy */
 	/* erase all of it first, in blocks (fast) where it can: the header
 	 * goes too, so until the copy is whole there is no valid one */
 	need = (HDR_LEN + size + FLASH_SECTOR_SIZE - 1) & ~(FLASH_SECTOR_SIZE - 1);
@@ -198,14 +198,46 @@ const uint8_t *flashslot_copy(int slot, const char *path, const char *name, uint
 	strncpy(h->name, name, sizeof(h->name) - 1);
 	if (run(s->start, FLASH_PAGE_SIZE, buf)) {
 		free(buf);
+		audio_release();
 		return NULL;
 	}
 	free(buf);
-	audio_clear_underruns();	/* the waits while writing were not dropouts */
+	audio_release();
 	return flashslot_find(slot, name, size, date, len);
 fail:
 	f_close(&f);
 	free(buf);
-	audio_clear_underruns();
+	audio_release();
 	return NULL;
+}
+
+/* ---- the module area as raw space (libxmp's samples, see xmstore.h) ---- */
+
+const uint8_t *flashslot_area(int slot, uint32_t *cap)
+{
+	uint32_t m = flashslot_max(slot);
+	*cap = m & ~(FLASH_SECTOR_SIZE - 1);
+	return m ? slots[slot].xip + HDR_LEN : NULL;
+}
+
+/* the first erase also erases the header: the file the area held is
+ * then gone, and flashslot_find will not find it */
+int flashslot_erase_sector(int slot, uint32_t off)
+{
+	slot_t *s = &slots[slot];
+	if (!flashslot_max(slot))
+		return -1;
+	if (s->verified >= 0) {
+		if (run(s->start, FLASH_SECTOR_SIZE, NULL))
+			return -1;
+		s->verified = -1;	/* until a copy writes a header again */
+	}
+	return run(s->start + HDR_LEN + off, FLASH_SECTOR_SIZE, NULL);
+}
+
+int flashslot_program_sector(int slot, uint32_t off, const uint8_t *data)
+{
+	if (!flashslot_max(slot))
+		return -1;
+	return run(slots[slot].start + HDR_LEN + off, FLASH_SECTOR_SIZE, data);
 }

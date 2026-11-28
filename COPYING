@@ -55,7 +55,8 @@ Where simimod changed a file, the change is described at its top.
   Claudio Matsuoka, Hipolito Carraro Jr and the libxmp authors,
   https://github.com/libxmp/libxmp
   MIT licence: third_party/libxmp-lite/LICENSE
-  Changed: smaller mixing buffers, identical tracks shared (see
+  Changed: smaller mixing buffers, identical tracks shared, samples
+  kept in flash (see
   third_party/libxmp-lite/SIMIMOD-CHANGES.txt).
 
 * FatFs R0.16 (third_party/fatfs)

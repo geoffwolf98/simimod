@@ -30,6 +30,7 @@
 #include "tone.h"
 #include "modplay.h"
 #include "xmplay.h"
+#include "xmstore.h"
 #include "sidplay.h"
 #include "md5.h"
 #include "songlen.h"
@@ -42,8 +43,6 @@
 #define MAX_SID    (0x7e + 65536u)
 #define MAX_MID    (256u * 1024u)
 #define FLASH_MOD_MIN (300u * 1024u)	/* modules bigger than this play from flash */
-#define MAX_XM     (256u * 1024u)	/* S3M/XM/IT read into RAM, then expanded */
-#define FLASH_XM_MIN (128u * 1024u)	/* bigger ones are expanded straight from flash */
 #define FTP_OFF_MS (10u * 60000u)	/* FTP mode: no key and no FTP activity this long */
 
 /* what the shared code expects from a platform */
@@ -388,7 +387,7 @@ static void draw_play_xm(void)
 	txt_fit(8, y, FONT_TITLEL, xi.title[0] ? xi.title : ent[playing].name, SCREEN_W - 16, BLACK);
 	y += 22;
 	snprintf(s, sizeof(s), "%s, %d channels%s   %s", tag_of(&ent[playing]), xi.channels,
-		 mod_in_flash ? ", from flash" : "", ent[playing].name);
+		 mod_in_flash ? ", samples in flash" : "", ent[playing].name);
 	txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
 	y += 16;
 	txt_fit(8, y, FONT_SMALLL, xi.format, SCREEN_W - 16, BLACK);
@@ -921,19 +920,78 @@ static const uint8_t *mod_flash(const char *path, const entry_t *e, uint32_t *le
 	return p;
 }
 
-/* ---- libxmp's loaders on a bigger stack ----
- * They need about 2.5 KB more than the 4 KB main stack can spare (the
- * stack is all of SCRATCH_Y), so xmplay_open runs on a 12 KB block from
- * the heap, given back afterwards.  MSPLIM is cleared meanwhile in case
- * anything set it. */
+/* ---- S3M, XM and IT through libxmp ----
+ * The file is read from the card as libxmp asks (not into RAM), and its
+ * samples go into the flash's module area as they are made (xmstore):
+ * only the patterns and instruments take RAM.  The second time the
+ * same module loads, the samples are found there and nothing is written.
+ *
+ * libxmp's loaders need about 2.5 KB more stack than the 4 KB main stack
+ * can spare (it is all of SCRATCH_Y), so the load runs on a 12 KB block
+ * from the heap, given back afterwards.  MSPLIM is cleared meanwhile in
+ * case anything set it. */
 #define XM_STACK (12u * 1024u)
-static const uint8_t *xo_data;
-static uint32_t xo_len;
+
+extern void *(*libxmp_sample_store)(const void *, int);
+extern int (*libxmp_sample_owns)(const void *);
+extern void *(*libxmp_stream_open)(int len);
+extern int (*libxmp_stream_write)(const void *p, int len);
+extern int (*libxmp_stream_close)(void);
+
+static FIL xm_fil;
+static uint32_t xm_size;
 static int xo_result;
+
+static unsigned long xm_read(void *dest, unsigned long size, unsigned long n, void *priv)
+{
+	UINT got = 0;
+	(void)priv;
+	if (!size || !n)
+		return 0;
+	if (f_read(&xm_fil, dest, (UINT)(size * n), &got) != FR_OK)
+		return 0;
+	return got / size;
+}
+
+static int xm_seek(void *priv, long off, int whence)
+{
+	FSIZE_t to = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? f_tell(&xm_fil) : f_size(&xm_fil);
+	(void)priv;
+	if (off < 0 && (FSIZE_t)(-off) > to)
+		return -1;
+	return f_lseek(&xm_fil, to + off) == FR_OK ? 0 : -1;
+}
+
+static long xm_tell(void *priv)
+{
+	(void)priv;
+	return (long)f_tell(&xm_fil);
+}
+
+static int xm_erase(uint32_t off) { return flashslot_erase_sector(FLASH_MODULE, off); }
+static int xm_program(uint32_t off, const uint8_t *d) { return flashslot_program_sector(FLASH_MODULE, off, d); }
+
+static int xm_progress(uint32_t done, int writing)
+{
+	static uint32_t last;
+	int k, st, stop = 0;
+	uint32_t t = now_ms();
+	while (kbd_read(&k, &st))
+		if (k == KC_ESC && st == KS_PRESSED)
+			stop = 1;
+	if (writing && t - last >= 300) {
+		last = t;
+		snprintf(status, sizeof(status), "Samples into flash: %lu KB (first time only; Esc stops)",
+			 (unsigned long)(done / 1024));
+		draw();
+	}
+	return stop;
+}
 
 static void xo_call(void)
 {
-	xo_result = xmplay_open(xo_data, xo_len, audio_rate());
+	static const xmplay_io_t io = { xm_read, xm_seek, xm_tell };
+	xo_result = xmplay_open_cb(NULL, &io, audio_rate());
 }
 
 static void __attribute__((noinline)) run_on_stack(void (*fn)(void), uint8_t *top)
@@ -951,16 +1009,51 @@ static void __attribute__((noinline)) run_on_stack(void (*fn)(void), uint8_t *to
 		: "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r12", "lr", "memory", "cc");
 }
 
-static int xm_open(const uint8_t *data, uint32_t len)
+/* load the module at path; 0 ok */
+static int xm_open(const char *path)
 {
-	uint8_t *st = malloc(XM_STACK);
-	if (!st)
+	xms_dev_t d;
+	uint8_t *st;
+	int r;
+
+	if (f_open(&xm_fil, path, FA_READ) != FR_OK)
+		return ZW_ENOTFOUND;
+	xm_size = (uint32_t)f_size(&xm_fil);
+	malloc_trim(0);
+	st = malloc(XM_STACK);
+	if (!st) {
+		f_close(&xm_fil);
 		return ZW_ENOMEM;
-	xo_data = data;
-	xo_len = len;
+	}
+	memset(&d, 0, sizeof(d));
+	d.base = flashslot_area(FLASH_MODULE, &d.cap);
+	d.erase = xm_erase;
+	d.program = xm_program;
+	d.progress = xm_progress;
+	if (!d.base)
+		d.cap = 0;	/* no spare flash: the samples stay in RAM */
+	xmstore_begin(&d);
+	libxmp_sample_owns = xmstore_owns;
+	if (d.cap) {
+		libxmp_sample_store = xmstore_put;
+		libxmp_stream_open = xmstore_open;
+		libxmp_stream_write = xmstore_write;
+		libxmp_stream_close = xmstore_close;
+	}
+	audio_hold();	/* flash writes stop core 1 */
 	run_on_stack(xo_call, (uint8_t *)(((uintptr_t)st + XM_STACK) & ~(uintptr_t)7));
+	libxmp_sample_store = NULL;
+	libxmp_stream_open = NULL;
+	r = xo_result;
+	if (xmstore_end() && r == ZW_OK) {
+		xmplay_close();
+		r = ZW_ECANCEL;
+	}
+	audio_release();
 	free(st);
-	return xo_result;
+	f_close(&xm_fil);
+	drain_keys();
+	return r;
 }
 
 /* load and play entry i (a .MOD or .SID); 0 ok */
@@ -969,7 +1062,7 @@ static int play_entry(int i)
 	entry_t *e = &ent[i];
 	static char path[300];
 	uint32_t size, max = e->type == T_SID ? MAX_SID : e->type == T_MID ? MAX_MID :
-			     e->type == T_XM ? MAX_XM : MAX_MOD;
+			     e->type == T_XM ? 0xffffffffu : MAX_MOD;
 	uint32_t fmax = flashslot_max(FLASH_MODULE);
 	int r;
 
@@ -977,7 +1070,7 @@ static int play_entry(int i)
 	mod_in_flash = 0;
 	if (e->type == T_DIR)
 		return -1;
-	if ((e->type == T_MOD || e->type == T_XM) && fmax > max)
+	if (e->type == T_MOD && fmax > max)
 		max = fmax;	/* big ones play from flash */
 	if (e->size > max) {
 		snprintf(status, sizeof(status), "%s: too big (%lu KB, %lu KB at most)", e->name,
@@ -1006,25 +1099,24 @@ static int play_entry(int i)
 		audio_set_source(modplay_render, NULL);
 		return 0;
 	}
-	if (e->type == T_XM && (e->size > FLASH_XM_MIN || e->size > MAX_XM) && fmax >= e->size) {
-		/* a big S3M/XM/IT: libxmp expands it from flash, so the file
-		 * itself takes no RAM */
-		const uint8_t *fp = mod_flash(path, e, &size);
-		if (!fp) {
-			snprintf(status, sizeof(status), "%s: could not put it in flash", e->name);
-			return -1;
-		}
-		malloc_trim(0);
-		r = xm_open(fp, size);
+	if (e->type == T_XM) {
+		r = xm_open(path);
 		if (r < 0) {
 			uint32_t fr, big;
 			xmplay_close();
 			heap_free(&fr, &big);
-			snprintf(status, sizeof(status), r == ZW_ENOMEM ? "%s: not enough memory (%lu KB free)" :
-				 "%s: not a module it can play", e->name, (unsigned long)(fr / 1024));
+			if (r == ZW_ENOMEM)
+				snprintf(status, sizeof(status), "%s: not enough memory (%lu KB free)", e->name,
+					 (unsigned long)(fr / 1024));
+			else if (r == ZW_ECANCEL)
+				snprintf(status, sizeof(status), "%s: stopped (or the flash write failed)", e->name);
+			else if (r == ZW_ENOTFOUND)
+				snprintf(status, sizeof(status), "%s: cannot open", e->name);
+			else
+				snprintf(status, sizeof(status), "%s: not a module it can play", e->name);
 			return -1;
 		}
-		mod_in_flash = 1;
+		mod_in_flash = xmstore_used() > 0;
 		play_type = T_XM;
 		playing = i;
 		status[0] = 0;
@@ -1056,10 +1148,6 @@ static int play_entry(int i)
 		uint32_t flen;
 		const uint8_t *fnt = midi_font(&flen);
 		r = midiplay_open(file_data, size, fnt, flen, audio_rate());
-	} else if (e->type == T_XM) {
-		r = xm_open(file_data, size);
-		free(file_data);	/* libxmp keeps what it needs */
-		file_data = NULL;
 	} else
 		r = modplay_open(file_data, size, audio_rate());
 	if (r < 0) {

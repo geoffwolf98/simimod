@@ -10,16 +10,18 @@ Version 0.9.0 (28 Nov 2026).
 ## Changes
 
 * 0.9.0: .S3M (Scream Tracker 3), .XM (FastTracker 2) and .IT
-  (Impulse Tracker) play through libxmp-lite, up to 64 channels.
-  Files up to 128 KB are read into RAM; bigger ones (up to about
-  1.2 MB) go into spare flash first, like big .MODs, and libxmp reads
-  them from there. libxmp unpacks a module's patterns (8 bytes a note)
-  and IT's compressed samples into RAM, so what fits depends on the
-  module: simimod's change to libxmp keeps identical tracks once, so
-  empty channels cost nothing. Now-playing screen with the format,
-  position, row and voices in use; Left/Right moves by position, S
-  sets the stereo blend as for .MOD. libxmp's loaders run on a
-  12 KB stack borrowed from the heap while a module loads.
+  (Impulse Tracker) play through libxmp-lite, up to 64 channels. The
+  file is read from the card as libxmp needs it, and the samples go
+  into spare flash as they are unpacked (IT's compressed ones a block
+  at a time), up to about 1.2 MB of samples: only the patterns take
+  RAM (simimod's change to libxmp keeps identical tracks once, so empty
+  channels cost nothing). The first time a module plays its samples
+  are written (a few seconds a MB, with progress; Esc stops); after
+  that they are found already there and it starts quickly. Now-playing
+  screen with the format, position, row and voices in use; Left/Right
+  moves by position, S sets the stereo blend as for .MOD. Copying into
+  flash no longer crackles: the sound output is held still while the
+  flash is busy (before, the sound DMA ran on past its buffers).
 * 0.8.1: no noise while a module or SoundFont is copied into flash (the
   sound buffers are made silent first), and the copy no longer adds to
   the clicks count.
@@ -326,7 +328,7 @@ PC test (any Linux with gcc):
 * `third_party/libxmp-lite/`: libxmp-lite 4.7.4 by Claudio Matsuoka,
   Hipolito Carraro Jr and the libxmp authors (MIT, see its `LICENSE`),
   for .S3M, .XM and .IT; the changes are in its `SIMIMOD-CHANGES.txt`.
-  `src/xmplay.c` drives it.
+  `src/xmplay.c` drives it, `src/xmstore.c` keeps its samples in flash.
 * `third_party/tsf/`: Bernhard Schelling's TinySoundFont (MIT, see its
   `LICENSE`), changed to play samples from flash (see the top of
   `tsf.h`).
@@ -343,10 +345,8 @@ PC test (any Linux with gcc):
 
 ## Next
 
-1. Big XM and IT modules: samples played from flash instead of RAM
-   (IT's compressed samples unpacked into flash while copying).
-2. Play through subfolders.
-3. Editor: samples from other modules or WAV files, more channels,
+1. Play through subfolders.
+2. Editor: samples from other modules or WAV files, more channels,
    undo.
 
 ## Credits

@@ -44,17 +44,11 @@ void xmplay_close(void)
 	started = 0;
 }
 
-int xmplay_open(const uint8_t *data, uint32_t len, uint32_t rate)
+/* after loading: start the player, note what the screen shows */
+static int start(int r, uint32_t rate)
 {
 	struct xmp_module_info mi;
-	int r;
 
-	xmplay_close();
-	ctx = xmp_create_context();
-	if (!ctx)
-		return ZW_ENOMEM;
-	xmp_set_player(ctx, XMP_PLAYER_DEFPAN, 100);
-	r = xmp_load_module_from_memory(ctx, data, (long)len);
 	if (r < 0) {
 		xmp_free_context(ctx);
 		ctx = NULL;
@@ -84,6 +78,35 @@ int xmplay_open(const uint8_t *data, uint32_t len, uint32_t rate)
 	cur_ms = 0;
 	have = 0;
 	return ZW_OK;
+}
+
+static int create(void)
+{
+	xmplay_close();
+	ctx = xmp_create_context();
+	if (!ctx)
+		return ZW_ENOMEM;
+	xmp_set_player(ctx, XMP_PLAYER_DEFPAN, 100);
+	return ZW_OK;
+}
+
+int xmplay_open(const uint8_t *data, uint32_t len, uint32_t rate)
+{
+	if (create())
+		return ZW_ENOMEM;
+	return start(xmp_load_module_from_memory(ctx, data, (long)len), rate);
+}
+
+int xmplay_open_cb(void *priv, const xmplay_io_t *io, uint32_t rate)
+{
+	struct xmp_callbacks cb;
+	if (create())
+		return ZW_ENOMEM;
+	cb.read_func = io->read;
+	cb.seek_func = io->seek;
+	cb.tell_func = io->tell;
+	cb.close_func = NULL;
+	return start(xmp_load_module_from_callbacks(ctx, priv, cb), rate);
 }
 
 void xmplay_render(void *c, int16_t *lr, int frames)

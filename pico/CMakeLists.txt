@@ -31,7 +31,7 @@ add_executable(simimod
 	${TOP}/src/tone.c ${TOP}/src/modplay.c ${TOP}/third_party/micromod/micromod.c
 	${TOP}/src/sidplay.c ${TOP}/third_party/csid/csid.c ${TOP}/src/md5.c ${TOP}/src/songlen.c
 	${TOP}/src/font.c ${TOP}/src/inflate.c ${TOP}/src/gfx.c
-	${TOP}/src/xmplay.c ${XMP_SRC}
+	${TOP}/src/xmplay.c ${TOP}/src/xmstore.c ${XMP_SRC}
 	${TOP}/src/overlay.c ${TOP}/src/present.c ${TOP}/fonts/fonts.c)
 target_compile_definitions(simimod PRIVATE PICO_STACK_SIZE=0x1000 PICO_CORE1_STACK_SIZE=0x1000 PICO_MALLOC_PANIC=0 LIBXMP_STATIC)
 # core 0's stack is 4 KB (all of SCRATCH_Y): libxmp's loaders run on a bigger one (main.c)
