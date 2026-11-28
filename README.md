@@ -5,11 +5,13 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.0.1 (27 Nov 2026): bring-up. The file browser and the audio
+Version 0.0.2 (28 Nov 2026): bring-up. The file browser and the audio
 path with test tones work; playing the files does not yet.
 
 ## Changes
 
+* 0.0.2: the status line no longer overlaps the key help (one list row
+  fewer).
 * 0.0.1: first build. Screen, keyboard, battery, file list of the
   card's `SIMIMOD` folder (and folders in it), PWM + DMA stereo audio
   at 32 kHz on core 1 with volume, soft clipping, level meters, a load
@@ -62,7 +64,7 @@ Needs the Pico SDK 2.x and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.0.1.uf2
+    cp build-pico/simimod.uf2 simimod-0.0.2.uf2
 
 ## Layout
 

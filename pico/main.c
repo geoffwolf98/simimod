@@ -133,7 +133,7 @@ static void load_dir(void)
 #define TOP_H   18
 #define ROW_H   20
 #define LIST_Y  (TOP_H + 4)
-#define LIST_N  11			/* rows shown */
+#define LIST_N  10			/* rows shown */
 #define FOOT_Y  (LIST_Y + LIST_N * ROW_H + 4)
 
 static void meter(int x, int y, int w, int level)
