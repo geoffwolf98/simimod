@@ -439,16 +439,61 @@ static void draw(void)
 
 	/* keys */
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
-	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  Esc up  P playing  C check  Shift+M loader", BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  Esc up  P playing  C check  Shift+R/O/M", BLACK);
 	txt(4, SCREEN_H - 5, FONT_SMALLL, "Tones: 1 both  2 left  3 right  4 L440/R660  0 stop", BLACK);
 	lcd_present(fb);
 }
 
 /* ------------------------------------------------------------------ */
 
+static void drain_keys(void);
+static void stop_all(void);
+
+/* before a reboot or power off: stop, and save settings not yet saved */
+static void shut_down(const char *msg)
+{
+	stop_all();
+	if (settings_changed && card_ok)
+		settings_save();
+	strcpy(status, msg);
+	draw();
+}
+
+/* Shift+R: start simimod again */
+static void restart(void)
+{
+	shut_down("Restarting...");
+	watchdog_hw->scratch[0] = 0;	/* not the loader's menu: straight back into simimod */
+	watchdog_reboot(0, 0, 10);
+	for (;;)
+		tight_loop_contents();
+}
+
+/* Shift+O: switch off (the keyboard's power chip cuts the power) */
+static void power_off(void)
+{
+	uint32_t t0;
+	int code, state;
+	shut_down("Switching off...");
+	kbd_power_off(6);
+	t0 = now_ms();
+	while (now_ms() - t0 < 12000)	/* power goes in about 6 s */
+		sleep_ms(100);
+	/* still here: the keyboard firmware cannot switch off */
+	strcpy(status, "This keyboard cannot switch off: press a key");
+	draw();
+	drain_keys();
+	for (;;) {
+		if (kbd_read(&code, &state) && state == KS_PRESSED)
+			break;
+		sleep_ms(50);
+	}
+	status[0] = 0;
+}
+
 static void loader_menu(void)
 {
-	audio_set_source(NULL, NULL);
+	shut_down("To the loader...");
 	watchdog_hw->scratch[0] = 0xe98cc638u;	/* pelrun's uf2loader: open the menu */
 	watchdog_hw->scratch[1] = 1;
 	watchdog_reboot(0, 0, 10);
@@ -516,6 +561,10 @@ static int play_entry(int i)
 	draw();
 	snprintf(path, sizeof(path), "%s/%s", dir, e->name);
 	r = store_read_alloc(path, max, &file_data, &size);
+	if (r == ZW_ENOMEM) {	/* give the heap's free space back together, and try once more */
+		malloc_trim(0);
+		r = store_read_alloc(path, max, &file_data, &size);
+	}
 	if (r == ZW_ENOMEM) {
 		uint32_t fr, big;
 		mem_free(&fr, &big);
@@ -528,9 +577,11 @@ static int play_entry(int i)
 		snprintf(status, sizeof(status), "%s: %s", e->name, r == ZW_ENOTFOUND ? "cannot open" : "read error");
 		return -1;
 	}
-	if (e->type == T_SID)
+	if (e->type == T_SID) {
 		r = sidplay_open(file_data, size, audio_rate(), 0);
-	else
+		free(file_data);	/* sidplay keeps its own copy, in one block */
+		file_data = NULL;
+	} else
 		r = modplay_open(file_data, size, audio_rate());
 	if (r < 0) {
 		stop_all();
@@ -845,6 +896,8 @@ static void key(int code)
 	case '+': case '=': audio_set_volume(audio_volume() + 1); settings_touch(); return;
 	case '-': case '_': audio_set_volume(audio_volume() - 1); settings_touch(); return;
 	case 'M': loader_menu(); return;		/* Shift+M */
+	case 'R': restart(); return;			/* Shift+R */
+	case 'O': power_off(); return;			/* Shift+O */
 	}
 	if (screen == S_PLAY) {
 		key_play(code);

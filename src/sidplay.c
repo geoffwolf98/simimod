@@ -2,6 +2,7 @@
  * simimod - .SID playback through cSID-light (see sidplay.h)
  */
 #include <string.h>
+#include <stdlib.h>
 #include "zw.h"
 #include "sidplay.h"
 #include "libcsid.h"
@@ -9,7 +10,8 @@
 #define SID_HEADER_MIN 0x76		/* PSID v1 header */
 #define SID_MAX_FILE   (0x7c + 2 + 65536)
 
-static const uint8_t *file;		/* kept by the caller: a new subtune reloads it */
+static const uint8_t *file;		/* our copy, in block: a new subtune reloads it */
+static uint8_t *block;			/* one allocation: cSID's memory and tables, then the file */
 static uint32_t file_len;
 static uint32_t rate;
 static int cur_sub;
@@ -26,12 +28,21 @@ int sidplay_open(const uint8_t *data, uint32_t len, uint32_t r, int subtune)
 		return ZW_EFORMAT;
 	if (data[7] < 0x76 || data[7] > 0x7c || (uint32_t)data[7] + 2 > len)
 		return ZW_EFORMAT;	/* data offset: 0x76 (v1) or 0x7c (v2+) */
-	file = data;
+	sidplay_close();
+	{	/* one block for everything, so a SID leaves no holes in the heap */
+		uint32_t cs = (uint32_t)((libcsid_block_size() + 3) & ~3ul);
+		block = malloc(cs + len);
+		if (!block)
+			return ZW_ENOMEM;
+		memcpy(block + cs, data, len);
+		libcsid_use_block(block);
+		file = block + cs;
+	}
 	file_len = len;
 	rate = r;
 	libcsid_init((int)r, -1);	/* -1: the model the file asks for */
 	if (subtune <= 0)
-		subtune = data[0x11] ? data[0x11] : 1;
+		subtune = file[0x11] ? file[0x11] : 1;
 	return sidplay_subtune(subtune);
 }
 
@@ -117,5 +128,7 @@ void sidplay_info(sidplay_info_t *si)
 void sidplay_close(void)
 {
 	libcsid_free();
+	free(block);
+	block = NULL;
 	file = NULL;
 }

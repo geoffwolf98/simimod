@@ -5,10 +5,16 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.4.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
+Version 0.4.1 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## Changes
 
+* 0.4.1: Shift+R restarts simimod, Shift+O switches off (both stop
+  the music and save settings first). A big module after a SID no
+  longer says "not enough memory" the first time: the SID player now
+  takes one block (its C64 memory, tables and its own copy of the file)
+  instead of two, and a failed load gives the heap back together and
+  tries once more.
 * 0.4.0: the card is read and written with FatFs (ChaN) instead of
   PicoWikiGuide's read-only FAT code: long file names (and FAT32 or
   exFAT cards); `Songlengths.md5` under its own name; the song lengths
@@ -83,6 +89,8 @@ Keys:
 | 4 | 440 Hz left, 660 Hz right |
 | 0 or Space | stop |
 | Shift+M | back to the UF2 loader's menu |
+| Shift+R | restart simimod |
+| Shift+O | switch off |
 
 On the now-playing screen:
 
@@ -146,7 +154,7 @@ Needs the Pico SDK 2.x and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.4.0.uf2
+    cp build-pico/simimod.uf2 simimod-0.4.1.uf2
 
 PC test (any Linux with gcc):
 

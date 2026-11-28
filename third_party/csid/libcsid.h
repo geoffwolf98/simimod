@@ -20,6 +20,8 @@ extern const char *libcsid_gettitle();
 extern void libcsid_render(unsigned short *output, int numsamples);	/* mono, signed 16 bit */
 
 /* simimod additions */
+unsigned long libcsid_block_size(void);	/* C64 memory and tables */
+void libcsid_use_block(void *b);	/* use this memory for them (not freed here) */
 void libcsid_free(void);	/* give back the C64 memory (load takes it again); returns -1 from load if none */
 void libcsid_skip(int numsamples);	/* run on without sound (seeking) */
 int libcsid_subtunes(void);	/* number of subtunes in the file */

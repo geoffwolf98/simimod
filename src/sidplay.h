@@ -2,8 +2,9 @@
  * simimod - .SID playback (PSID, and RSID where it can) through Hermit's
  * cSID-light: a 6510 CPU and SID chip emulation.
  *
- * cSID keeps its state in globals: one player.  The file data must stay
- * in memory while it plays (a new subtune loads the tune again from it).
+ * cSID keeps its state in globals: one player.  sidplay_open copies the
+ * file into one allocation with cSID's 64 KB C64 memory and tables, so
+ * the caller can free its copy at once (fewer holes in the heap).
  */
 #ifndef SM_SIDPLAY_H
 #define SM_SIDPLAY_H
@@ -13,7 +14,7 @@
  * default */
 int sidplay_open(const uint8_t *data, uint32_t len, uint32_t rate, int subtune);
 /* call only while not playing (audio source NULL) */
-void sidplay_close(void);	/* gives back the 82 KB of C64 memory and tables */
+void sidplay_close(void);	/* gives back the C64 memory, tables and file copy */
 int sidplay_subtune(int subtune);
 /* run on `frames` without sound (about 10 times faster than playing),
  * for seeking; to go back, sidplay_subtune() the same tune and skip on.

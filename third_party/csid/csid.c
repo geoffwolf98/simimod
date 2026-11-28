@@ -669,15 +669,26 @@ void libcsid_init(int _samplerate, int _sidmodel) {
 /* simimod: the 64 KB C64 memory and the filter tables come from the
    heap only while a tune plays, so a .MOD can have the RAM otherwise */
 static byte *block;
-void libcsid_free(void) { free(block); block = NULL; memory = NULL; cut8580 = cut6581 = NULL; }
+static int own_block;	/* block from malloc here, not given by the caller */
+#define BLOCK_SIZE (MAX_DATA_LEN + (2048 + CUT6581_N) * sizeof(float))
+unsigned long libcsid_block_size(void) { return BLOCK_SIZE; }
+static void set_block(byte *b) {
+  block = b;
+  cut8580 = (float *)block;
+  cut6581 = cut8580 + 2048;
+  memory = (byte *)(cut6581 + CUT6581_N);
+}
+/* the caller's memory (libcsid_block_size bytes, 4-byte aligned), so the
+   player and the tune can share one allocation */
+void libcsid_use_block(void *b) { if (own_block) free(block); own_block = 0; set_block(b); }
+void libcsid_free(void) { if (own_block) free(block); own_block = 0; block = NULL; memory = NULL; cut8580 = cut6581 = NULL; }
 
 int libcsid_load(unsigned char *_buffer, int _bufferlen, int _subtune) {
   if (!block) {
-    block = malloc(MAX_DATA_LEN + (2048 + CUT6581_N) * sizeof(float));
-    if (!block) return -1;
-    cut8580 = (float *)block;
-    cut6581 = cut8580 + 2048;
-    memory = (byte *)(cut6581 + CUT6581_N);
+    byte *b = malloc(BLOCK_SIZE);
+    if (!b) return -1;
+    set_block(b);
+    own_block = 1;
   }
   int readata, strend, subtune_amount, preferred_SID_model[3] = {8580.0, 8580.0, 8580.0};
   unsigned int i, datalen, offs, loadaddr;
