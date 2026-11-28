@@ -1,0 +1,42 @@
+/*
+ * simimod - PicoCalc audio out: PWM on GP26 (left) and GP27 (right),
+ * PWM slice 5 channels A and B, fed by DMA paced by a DMA timer.
+ *
+ * One 32-bit DMA write to the slice's CC register sets both channels
+ * (A in the low half, B in the high half), so one word per stereo
+ * sample.  Two DMA channels chained in a ping-pong; core 1 refills the
+ * buffer that has just finished by calling the source.
+ */
+#ifndef SM_AUDIO_H
+#define SM_AUDIO_H
+#include <stdint.h>
+
+#define AUDIO_FRAMES 512	/* stereo frames per DMA buffer */
+
+/* fill `frames` stereo frames of interleaved signed 16-bit samples
+ * (L, R, L, R ...).  Runs on core 1: no SD or screen work in here. */
+typedef void (*audio_source_t)(void *ctx, int16_t *lr, int frames);
+
+/* start the output (and core 1) at about `rate` Hz; returns the rate
+ * actually set by the DMA timer */
+uint32_t audio_init(uint32_t rate);
+uint32_t audio_rate(void);
+
+/* change what plays (NULL: silence).  Safe from core 0. */
+void audio_set_source(audio_source_t fn, void *ctx);
+
+/* volume 0 (mute) .. AUDIO_VOL_MAX; AUDIO_VOL_UNITY passes samples
+ * through unchanged */
+#define AUDIO_VOL_MAX   32
+#define AUDIO_VOL_UNITY 16
+void audio_set_volume(int v);
+int audio_volume(void);
+
+/* peak levels of the last buffer, 0..32767, for meters */
+void audio_levels(int *l, int *r);
+/* buffers not refilled in time since start (clicks) */
+uint32_t audio_underruns(void);
+/* percent of core 1's time spent in the source, last buffer */
+int audio_load(void);
+
+#endif

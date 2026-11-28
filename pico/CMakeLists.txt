@@ -1,0 +1,29 @@
+# simimod firmware for the PicoCalc (Raspberry Pi Pico 2 / 2 W)
+#
+#   export PICO_SDK_PATH=~/CLAUDE/pico/sdk-pico      (version 2.x)
+#   cmake -S pico -B build-pico -DPICO_BOARD=pico2
+#   make -C build-pico -j
+#
+# makes build-pico/simimod.uf2
+cmake_minimum_required(VERSION 3.13)
+include(pico_sdk_import.cmake)
+project(simimod C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+pico_sdk_init()
+
+set(TOP ${CMAKE_CURRENT_LIST_DIR}/..)
+include_directories(${TOP}/src ${TOP}/fonts ${CMAKE_CURRENT_LIST_DIR})
+
+
+add_executable(simimod
+	main.c audio.c lcd.c kbd.c sd.c
+	${TOP}/src/tone.c
+	${TOP}/src/font.c ${TOP}/src/inflate.c ${TOP}/src/gfx.c ${TOP}/src/fat.c ${TOP}/src/blockdev.c
+	${TOP}/src/overlay.c ${TOP}/src/present.c ${TOP}/fonts/fonts.c)
+target_compile_definitions(simimod PRIVATE PICO_STACK_SIZE=0x1000 PICO_CORE1_STACK_SIZE=0x1000)
+target_link_libraries(simimod pico_stdlib pico_multicore hardware_spi hardware_i2c hardware_pwm
+	hardware_dma hardware_watchdog)
+pico_enable_stdio_usb(simimod 0)
+pico_enable_stdio_uart(simimod 0)
+pico_add_extra_outputs(simimod)
+set_source_files_properties(main.c audio.c ${TOP}/src/tone.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
