@@ -4,6 +4,7 @@
  *
  *   make -C host && host/smwav SONG.MOD out.wav [rate] [seconds]
  *                   host/smwav TUNE.SID out.wav [rate] [seconds] [subtune]
+ *                   host/smwav SONG.MID out.wav [rate] [seconds] [font.sf2]
  * (a SID has no end: 60 s unless seconds is given)
  */
 #include <stdio.h>
@@ -13,6 +14,7 @@
 #include <strings.h>
 #include "modplay.h"
 #include "sidplay.h"
+#include "midiplay.h"
 
 static void wr32(FILE *f, uint32_t v) { fputc(v, f); fputc(v >> 8, f); fputc(v >> 16, f); fputc(v >> 24, f); }
 static void wr16(FILE *f, uint16_t v) { fputc(v, f); fputc(v >> 8, f); }
@@ -25,7 +27,8 @@ int main(int argc, char **argv)
 	uint32_t rate = 32000, secs = 0, frames = 0, n, peak = 0;
 	int16_t buf[512 * 2];
 	modplay_info_t mi;
-	int is_sid;
+	int is_sid, is_mid;
+	uint8_t *fontdata = NULL;
 
 	memset(&mi, 0, sizeof(mi));
 	if (argc < 3) {
@@ -43,8 +46,32 @@ int main(int argc, char **argv)
 	{
 		const char *dot = strrchr(argv[1], '.');
 		is_sid = dot && !strcasecmp(dot, ".sid");
+		is_mid = dot && (!strcasecmp(dot, ".mid") || !strcasecmp(dot, ".midi"));
 	}
-	if (is_sid) {
+	if (is_mid) {
+		extern const uint8_t basicfont[];
+		extern const uint32_t basicfont_len;
+		const uint8_t *fp = basicfont;
+		uint32_t fl = basicfont_len;
+		midiplay_info_t mf;
+		if (argc > 5) {
+			FILE *ff = fopen(argv[5], "rb");
+			long n;
+			if (!ff) { perror(argv[5]); return 1; }
+			fseek(ff, 0, SEEK_END); n = ftell(ff); fseek(ff, 0, SEEK_SET);
+			fontdata = malloc((size_t)n);
+			if (fread(fontdata, 1, (size_t)n, ff) != (size_t)n) return 1;
+			fclose(ff);
+			fp = fontdata;
+			fl = (uint32_t)n;
+		}
+		if (midiplay_open(data, (uint32_t)len, fp, fl, rate) < 0) {
+			fprintf(stderr, "%s: cannot play (bad file or font)\n", argv[1]);
+			return 1;
+		}
+		midiplay_info(&mf);
+		printf("MIDI \"%s\", %lu.%03lu s\n", mf.title, (unsigned long)(mf.length_ms / 1000), (unsigned long)(mf.length_ms % 1000));
+	} else if (is_sid) {
 		sidplay_info_t si;
 		if (sidplay_open(data, (uint32_t)len, rate, argc > 5 ? atoi(argv[5]) : 0) < 0) {
 			fprintf(stderr, "%s: not a SID file\n", argv[1]);
@@ -69,7 +96,9 @@ int main(int argc, char **argv)
 	wr32(f, 16); wr16(f, 1); wr16(f, 2); wr32(f, rate); wr32(f, rate * 4); wr16(f, 4); wr16(f, 16);
 	fwrite("data\0\0\0\0", 1, 8, f);
 	for (;;) {
-		if (is_sid)
+		if (is_mid)
+			midiplay_render(NULL, buf, 512);
+		else if (is_sid)
 			sidplay_render(NULL, buf, 512);
 		else
 			modplay_render(NULL, buf, 512);
@@ -79,7 +108,11 @@ int main(int argc, char **argv)
 			wr16(f, (uint16_t)buf[n]);
 		}
 		frames += 512;
-		if (!is_sid)
+		if (is_mid) {
+			midiplay_info_t mf;
+			midiplay_info(&mf);
+			mi.ended = mf.ended;
+		} else if (!is_sid)
 			modplay_info(&mi);
 		if (secs ? frames >= secs * rate : mi.ended)
 			break;

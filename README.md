@@ -5,10 +5,17 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.5.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
+Version 0.6.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## Changes
 
+* 0.6.0: .MID playback (format 0 and 1) with TinySoundFont, changed to
+  play 16-bit samples straight from flash. A .sf2 in `SIMIMOD` is
+  copied into spare flash once (checked by MD5 each session); without
+  one, a small built-in SoundFont made from simple waveforms is used.
+  Now-playing screen with the 16 channels. Idle switch-off: 5 minutes
+  with no key and no music (or, in FTP mode, no client) switches off,
+  with a 30 second warning.
 * 0.5.0: FTP mode: Shift+F joins Wi-Fi and shares the whole card over
   FTP (passive mode, binary only, long names, resume); Esc stops it and
   switches Wi-Fi off. It reads the same `config_ftp.conf` as
@@ -83,7 +90,7 @@ Keys:
 | Key | Does |
 |---|---|
 | Up / Down, PgUp / PgDn, Home / End | move in the list |
-| Enter | open a folder, or play the file (.MOD, .SID) |
+| Enter | open a folder, or play the file (.MOD, .SID, .MID) |
 | Esc or Backspace | up a folder |
 | P | back to the now-playing screen |
 | C | the file's size and MD5 (compare with `md5sum` on a PC) |
@@ -102,7 +109,7 @@ On the now-playing screen:
 | Key | Does |
 |---|---|
 | Space | pause / go on |
-| Left / Right | MOD: previous / next position in the song; SID: 10 seconds back / on |
+| Left / Right | MOD: previous / next position in the song; SID and MIDI: 10 seconds back / on |
 | , and . (or PgUp / PgDn) | SID: previous / next tune in the file |
 | Up / Down | previous / next file in the folder |
 | S | MOD: stereo blend: hard (Amiga) left/right, soft (25%), mono |
@@ -138,6 +145,32 @@ TestModFive.mod fit).
 The bottom lines show the sample rate, volume, how much of core 1 the
 sound takes, and "clicks": buffers that were not ready in time (should
 stay 0).
+
+## MIDI and SoundFonts
+
+A MIDI file holds notes, not sound: the sound comes from a SoundFont
+(.sf2). Put one in the card's `SIMIMOD` folder (the first .sf2 there by
+name is used, or set `soundfont=NAME.sf2` in `SIMIMOD/SIMIMOD.CFG`). The
+first MIDI played copies it into the PicoCalc's spare flash (a few
+seconds a MB; Esc stops it); after that it plays from flash and uses no
+RAM. It is copied again only when the file changes, or when another app
+has written over that part of the flash (an MD5 is checked once each
+time simimod starts).
+
+Up to about 1.9 MB fits. Small General MIDI SoundFonts that fit include
+NitroShoe's HyperSound (1.4 MB, from polyphone.io: credit the author).
+Without a .sf2 simimod uses its own small built-in one (`src/basicfont.h`,
+made by `tools/mksf2.py` from simple waveforms): every instrument family
+has a sound, plus a drum kit, but it is plain.
+
+Up to 24 notes sound at once. MIDI files up to 256 KB.
+
+## Switching off
+
+After 5 minutes with no key pressed and nothing playing (paused counts
+as nothing), simimod switches off; the last 30 seconds are shown, and
+any key starts the 5 minutes again. In FTP mode a connected client
+keeps it on.
 
 ## FTP mode
 
@@ -182,7 +215,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.5.0.uf2
+    cp build-pico/simimod.uf2 simimod-0.6.0.uf2
 
 PC test (any Linux with gcc):
 
@@ -190,14 +223,16 @@ PC test (any Linux with gcc):
     host/smwav SONG.MOD out.wav          # whole song, 32 kHz
     host/smwav SONG.MOD out.wav 32000 30 # first 30 s
     host/smwav TUNE.SID out.wav 32000 60 2  # 60 s of subtune 2
+    host/smwav SONG.MID out.wav 32000 0 FONT.sf2   # 0: to the end
 
 ## Layout
 
 * `pico/`: the PicoCalc side: `main.c` (the app), `audio.c` (PWM + DMA
   sound), `ftp_net.c` and `lwipopts.h` (Wi-Fi and TCP for FTP mode),
-  `diskio_sd.c` (FatFs to the SD card), and from PicoWikiGuide `lcd.c`, `kbd.c`, `sd.c`.
+  `diskio_sd.c` (FatFs to the SD card), `sfflash.c` (the SoundFont in
+  flash), and from PicoWikiGuide `lcd.c`, `kbd.c`, `sd.c`.
 * `src/`: code that does not touch the hardware: `ftpd.c` (the FTP
-  server), `modplay.c` (.MOD
+  server), `midiplay.c` (.MID playback), `basicfont.c`, `modplay.c` (.MOD
   playback), `sidplay.c` (.SID playback), `songlen.c` (Songlengths.md5),
   `md5.c`, `store.c` (whole files over FatFs), `lencache.c` (song
   length cache), `tone.c` (test tones),
@@ -206,6 +241,10 @@ PC test (any Linux with gcc):
 * `fonts/`: the built-in fonts (from PicoWikiGuide).
 * `third_party/micromod/`: Martin Cameron's micromod (BSD licence, see
   its `LICENCE.txt`), with a small addition for the position shown.
+* `third_party/tsf/`: Bernhard Schelling's TinySoundFont (MIT, see its
+  `LICENSE`), changed to play samples from flash (see the top of
+  `tsf.h`).
+* `tools/mksf2.py`: makes the built-in SoundFont.
 * `third_party/fatfs/`: ChaN's FatFs R0.16 (BSD-style, see its
   `LICENSE.txt`); settings at the top of `ffconf.h`.
 * `third_party/csid/`: Hermit's cSID-light (see its `README.txt`).
@@ -218,9 +257,8 @@ PC test (any Linux with gcc):
 
 ## Next
 
-1. MIDI (TinySoundFont with a small SoundFont in flash).
-2. A MOD editor.
-3. Big modules in PSRAM, pattern view, play a whole folder, screen off while
+1. A MOD editor.
+2. Big modules in PSRAM, pattern view, play a whole folder, screen off while
    playing, battery switch-off.
 
 ## Licence

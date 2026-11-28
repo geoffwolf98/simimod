@@ -1,8 +1,8 @@
 # PC tests: make -C host
 CFLAGS ?= -O2 -Wall -Wextra
 TOP = ..
-INC = -I$(TOP)/src -I$(TOP)/third_party/micromod -I$(TOP)/third_party/csid -I$(TOP)/third_party/fatfs
-SRC = smwav.c $(TOP)/src/modplay.c $(TOP)/third_party/micromod/micromod.c $(TOP)/src/sidplay.c
+INC = -I$(TOP)/src -I$(TOP)/third_party/micromod -I$(TOP)/third_party/csid -I$(TOP)/third_party/fatfs -I$(TOP)/third_party/tsf
+SRC = smwav.c $(TOP)/src/modplay.c $(TOP)/third_party/micromod/micromod.c $(TOP)/src/sidplay.c $(TOP)/src/midiplay.c $(TOP)/src/basicfont.c
 smwav: $(SRC) $(TOP)/third_party/csid/csid.c
 	$(CC) $(CFLAGS) $(INC) -c -fsingle-precision-constant -w -o csid.o $(TOP)/third_party/csid/csid.c
 	$(CC) $(CFLAGS) $(INC) -o $@ $(SRC) csid.o -lm

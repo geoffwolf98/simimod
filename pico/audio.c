@@ -4,6 +4,7 @@
 #include <string.h>
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
+#include "pico/flash.h"
 #include "hardware/pwm.h"
 #include "hardware/dma.h"
 #include "hardware/irq.h"
@@ -99,6 +100,7 @@ static void dma_irq(void)
 
 static void core1_main(void)
 {
+	flash_safe_execute_core_init();	/* core 0 may write flash (the SoundFont): it can stop us */
 	irq_set_exclusive_handler(DMA_IRQ_1, dma_irq);
 	dma_channel_set_irq1_enabled(dch[0], true);
 	dma_channel_set_irq1_enabled(dch[1], true);

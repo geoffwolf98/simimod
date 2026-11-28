@@ -17,6 +17,8 @@
 #include "lencache.h"
 #include "ftpd.h"
 #include "ftp_net.h"
+#include "midiplay.h"
+#include "sfflash.h"
 #include "overlay.h"
 #include "lcd.h"
 #include "kbd.h"
@@ -34,6 +36,9 @@
 #define MAX_ENTRIES 256
 #define MAX_MOD    (448u * 1024u)	/* largest module tried (RAM decides) */
 #define MAX_SID    (0x7e + 65536u)
+#define MAX_MID    (256u * 1024u)
+#define OFF_MS     (5u * 60000u)	/* nothing pressed for this long: switch off */
+#define OFF_WARN_MS 30000u
 
 /* what the shared code expects from a platform */
 zw_stats_t zw_stats;
@@ -73,7 +78,11 @@ static int tone_mode;			/* 0 off, else the key that started it */
 enum { S_LIST, S_PLAY };
 static int screen = S_LIST;
 static uint8_t *file_data;		/* the file playing (heap) */
-static int play_type;			/* T_MOD or T_SID */
+static int play_type;			/* T_MOD, T_SID or T_MID */
+static uint32_t last_key_ms;		/* for the idle switch-off */
+static char font_note[64];		/* which SoundFont MIDI uses */
+extern const uint8_t basicfont[];
+extern const uint32_t basicfont_len;
 /* sid_limit_s: a SID without a known length ends at this (0 never); see settings */
 static char lens_note[48];		/* what the song length lookup found */
 static int playing = -1;		/* entry playing, -1 none */
@@ -141,6 +150,8 @@ static void txt_fit(int x, int base, int f, const char *s, int maxw, int colour)
 /* ---- settings, kept in /SIMIMOD/SIMIMOD.CFG ---- */
 
 static int sid_limit_s = 600;	/* a SID without a known length ends at this (0 never) */
+static char cfg_font[128];	/* soundfont=NAME (in /SIMIMOD); empty: the first .sf2 there */
+static int font_chosen;		/* the MIDI font has been looked for this session */
 static uint32_t settings_changed;	/* when, 0 if saved */
 
 static void settings_load(void)
@@ -159,14 +170,23 @@ static void settings_load(void)
 			sid_limit_s = v;
 		else if (sscanf(p, "mod_blend=%d", &v) == 1)
 			modplay_set_blend(v);
+		else if (!strncmp(p, "soundfont=", 10)) {
+			size_t k = 0;
+			p += 10;
+			while (p[k] && p[k] != '\n' && p[k] != '\r' && k < sizeof(cfg_font) - 1) {
+				cfg_font[k] = p[k];
+				k++;
+			}
+			cfg_font[k] = 0;
+		}
 	}
 }
 
 static void settings_save(void)
 {
-	char b[128];
-	int n = snprintf(b, sizeof(b), "volume=%d\nsid_limit=%d\nmod_blend=%d\n", audio_volume(), sid_limit_s,
-			 modplay_blend());
+	char b[256];
+	int n = snprintf(b, sizeof(b), "volume=%d\nsid_limit=%d\nmod_blend=%d\n%s%s%s", audio_volume(), sid_limit_s,
+			 modplay_blend(), cfg_font[0] ? "soundfont=" : "", cfg_font, cfg_font[0] ? "\n" : "");
 	store_write(CFG_PATH, b, (uint32_t)n);
 	settings_changed = 0;
 }
@@ -387,10 +407,45 @@ static void draw_play_sid(void)
 	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  L limit  Esc list (keeps playing)", BLACK);
 }
 
+static void draw_play_mid(void)
+{
+	char s[160];
+	midiplay_info_t mi;
+	int y = TOP_H + 26, c;
+
+	midiplay_info(&mi);
+	txt_fit(8, y, FONT_TITLEL, mi.title[0] ? mi.title : ent[playing].name, SCREEN_W - 16, BLACK);
+	y += 20;
+	snprintf(s, sizeof(s), "MIDI   %s", ent[playing].name);
+	txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
+	y += 30;
+	time_line(y, mi.played_ms, mi.length_ms, 1);
+	y += 34;
+	/* the 16 channels */
+	for (c = 0; c < 16; ++c) {
+		int x = 8 + c * 19, h = mi.level[c] * 36 / 127;
+		gfx_rect(fb, SCREEN_STRIDE, SCREEN_H, x, y, 15, 38, BLACK);
+		if (h > 1)
+			gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, x + 1, y + 37 - h, 13, h, BLACK);
+		snprintf(s, sizeof(s), "%d", c + 1);
+		txt(x + (c < 9 ? 4 : 1), y + 50, FONT_SMALLL, s, BLACK);
+	}
+	y += 68;
+	snprintf(s, sizeof(s), "Voices %d   SoundFont: %s", mi.voices, font_note);
+	txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
+
+	audio_panel(FOOT_Y);
+	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Space pause  Left/Right 10 s  Up/Down file", BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  Esc list (keeps playing)", BLACK);
+}
+
 static void draw_play(void)
 {
 	if (play_type == T_SID)
 		draw_play_sid();
+	else if (play_type == T_MID)
+		draw_play_mid();
 	else
 		draw_play_mod();
 }
@@ -574,7 +629,7 @@ static void ftp_mode(void)
 {
 	char conf[512], ssid[64], wpass[64], user[64], pass[64];
 	uint32_t n, last = 0;
-	int net, code, state;
+	int net, code, state, off_after = 0;
 
 	if (!card_ok) {
 		strcpy(status, "No SD card");
@@ -599,9 +654,17 @@ static void ftp_mode(void)
 	for (;;) {
 		uint32_t t = now_ms();
 		net = ftpnet_poll();
-		while (kbd_read(&code, &state))
+		while (kbd_read(&code, &state)) {
+			last_key_ms = t;
 			if (code == KC_ESC && state == KS_PRESSED)
 				goto out;
+		}
+		if (ftpd_status()->connected)	/* a client counts as use */
+			last_key_ms = t;
+		else if (t - last_key_ms >= OFF_MS) {
+			off_after = 1;	/* idle with Wi-Fi on: stop and switch off */
+			goto out;
+		}
 		if (t - last >= 250) {
 			last = t;
 			draw_ftp(net, ssid, user, pass);
@@ -632,6 +695,10 @@ out:
 			top = sel - LIST_N + 1;
 	}
 	strcpy(status, "FTP stopped");
+	font_chosen = 0;	/* a new SoundFont may have come */
+	last_key_ms = now_ms();
+	if (off_after)
+		power_off();
 }
 
 static void loader_menu(void)
@@ -652,6 +719,7 @@ static void stop_all(void)
 	paused = 0;
 	playing = -1;
 	sidplay_close();
+	midiplay_close();
 	free(file_data);
 	file_data = NULL;
 }
@@ -678,7 +746,90 @@ static void start_tone(int key)
 
 static audio_source_t play_source(void)
 {
-	return play_type == T_SID ? sidplay_render : modplay_render;
+	return play_type == T_SID ? sidplay_render : play_type == T_MID ? midiplay_render : modplay_render;
+}
+
+/* ---- the SoundFont for MIDI ---- */
+
+static const uint8_t *font_data;
+static uint32_t font_len;
+
+static int font_progress(uint32_t done, uint32_t total)
+{
+	static uint32_t last;
+	int k, st, stop = 0;
+	uint32_t t = now_ms();
+	while (kbd_read(&k, &st))
+		if (k == KC_ESC && st == KS_PRESSED)
+			stop = 1;
+	if (t - last >= 300 || done == total) {
+		last = t;
+		snprintf(status, sizeof(status), "Copying the SoundFont into flash (once)... %lu%%  (Esc stops)",
+			 (unsigned long)((uint64_t)done * 100 / (total ? total : 1)));
+		draw();
+	}
+	return stop;
+}
+
+/* the font: soundfont= from SIMIMOD.CFG, or the first .sf2 in /SIMIMOD,
+ * copied into flash once; else the built-in one */
+static const uint8_t *midi_font(uint32_t *len)
+{
+	static DIR d;
+	static FILINFO fi;
+	static char name[256], path[300];
+	uint32_t date, max = sfflash_max();
+	if (font_chosen) {
+		*len = font_len;
+		return font_data;
+	}
+	font_chosen = 1;
+	font_data = basicfont;
+	font_len = basicfont_len;
+	strcpy(font_note, "built-in (put a .sf2 in SIMIMOD)");
+	name[0] = 0;
+	if (cfg_font[0]) {
+		snprintf(name, sizeof(name), "%s", cfg_font);
+	} else if (f_opendir(&d, MUSIC_DIR) == FR_OK) {
+		while (f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
+			const char *dot = strrchr(fi.fname, '.');
+			if (!(fi.fattrib & AM_DIR) && dot && !strcasecmp(dot, ".sf2") &&
+			    (!name[0] || strcasecmp(fi.fname, name) < 0))
+				snprintf(name, sizeof(name), "%s", fi.fname);
+		}
+		f_closedir(&d);
+	}
+	if (!name[0]) {
+		*len = font_len;
+		return font_data;
+	}
+	snprintf(path, sizeof(path), "%s/%s", MUSIC_DIR, name);
+	if (f_stat(path, &fi) != FR_OK) {
+		snprintf(font_note, sizeof(font_note), "built-in (%s not found)", name);
+	} else if (!max || fi.fsize > max) {
+		snprintf(font_note, sizeof(font_note), "built-in (%s: %lu KB, %lu KB fit)", name,
+			 (unsigned long)(fi.fsize / 1024), (unsigned long)(max / 1024));
+	} else {
+		const uint8_t *p;
+		uint32_t l;
+		date = (uint32_t)fi.fdate << 16 | fi.ftime;
+		p = sfflash_find(name, (uint32_t)fi.fsize, date, &l);
+		if (!p) {
+			p = sfflash_copy(path, name, (uint32_t)fi.fsize, date, font_progress, &l);
+			drain_keys();
+			status[0] = 0;
+		}
+		if (p) {
+			font_data = p;
+			font_len = l;
+			snprintf(font_note, sizeof(font_note), "%s", name);
+		} else {
+			snprintf(font_note, sizeof(font_note), "built-in (copying %s stopped)", name);
+			font_chosen = 0;	/* try again next time */
+		}
+	}
+	*len = font_len;
+	return font_data;
 }
 
 /* load and play entry i (a .MOD or .SID); 0 ok */
@@ -686,15 +837,12 @@ static int play_entry(int i)
 {
 	entry_t *e = &ent[i];
 	static char path[300];
-	uint32_t size, max = e->type == T_SID ? MAX_SID : MAX_MOD;
+	uint32_t size, max = e->type == T_SID ? MAX_SID : e->type == T_MID ? MAX_MID : MAX_MOD;
 	int r;
 
 	stop_all();
-	if (e->type != T_MOD && e->type != T_SID) {
-		snprintf(status, sizeof(status), "%s: %s playback is not in this build yet", e->name,
-			 type_tag[e->type]);
+	if (e->type == T_DIR)
 		return -1;
-	}
 	if (e->size > max) {
 		snprintf(status, sizeof(status), "%s: too big (%lu KB, %lu KB at most)", e->name,
 			 (unsigned long)(e->size / 1024), (unsigned long)(max / 1024));
@@ -724,6 +872,10 @@ static int play_entry(int i)
 		r = sidplay_open(file_data, size, audio_rate(), 0);
 		free(file_data);	/* sidplay keeps its own copy, in one block */
 		file_data = NULL;
+	} else if (e->type == T_MID) {
+		uint32_t flen;
+		const uint8_t *fnt = midi_font(&flen);
+		r = midiplay_open(file_data, size, fnt, flen, audio_rate());
 	} else
 		r = modplay_open(file_data, size, audio_rate());
 	if (r < 0) {
@@ -745,7 +897,7 @@ static int find_track(int i, int step)
 {
 	int k;
 	for (k = i + step; k >= 0 && k < nent; k += step)
-		if (ent[k].type == T_MOD || ent[k].type == T_SID)
+		if (ent[k].type == T_MOD || ent[k].type == T_SID || ent[k].type == T_MID)
 			return k;
 	return -1;
 }
@@ -851,6 +1003,15 @@ static void move_position(int step)
 		if (len && to >= len)
 			to = len > 1000 ? len - 1000 : 0;	/* not past the end */
 		sid_seek(to);
+	} else if (play_type == T_MID) {
+		midiplay_info_t mi;
+		uint32_t to;
+		midiplay_info(&mi);
+		to = step < 0 ? (mi.played_ms > 10000 ? mi.played_ms - 10000 : 0) : mi.played_ms + 10000;
+		if (to >= mi.length_ms)
+			to = mi.length_ms > 1000 ? mi.length_ms - 1000 : 0;
+		audio_set_source(NULL, NULL);
+		midiplay_seek(to);
 	} else {
 		modplay_info_t mi;
 		modplay_info(&mi);
@@ -1088,12 +1249,14 @@ int main(void)
 	}
 	battery = kbd_battery();
 	last_battery_ms = now_ms();
+	last_key_ms = now_ms();
 	draw();
 
 	for (;;) {
 		int code, state, dirty = 0;
 		uint32_t t = now_ms();
 		while (kbd_read(&code, &state)) {
+			last_key_ms = now_ms();
 			if (state == KS_PRESSED ||
 			    (state == KS_HOLD && (code == KC_UP || code == KC_DOWN || code == '+' || code == '-'))) {
 				key(code);
@@ -1124,6 +1287,10 @@ int main(void)
 						ended = 1;
 					}
 				}
+			} else if (play_type == T_MID) {
+				midiplay_info_t mi;
+				midiplay_info(&mi);
+				ended = mi.ended;
 			} else {
 				modplay_info_t mi;
 				modplay_info(&mi);
@@ -1146,6 +1313,22 @@ int main(void)
 					top = sel - LIST_N + 1;
 				dirty = 1;
 			}
+		}
+		/* idle switch-off: 5 minutes with no key and no music */
+		if ((playing >= 0 && !paused) || tone_mode) {
+			last_key_ms = t;
+		} else if (t - last_key_ms >= OFF_MS) {
+			power_off();
+			last_key_ms = now_ms();	/* the keyboard could not switch off */
+			dirty = 1;
+		} else if (t - last_key_ms >= OFF_MS - OFF_WARN_MS) {
+			snprintf(status, sizeof(status), "Switching off in %lu s (press a key)",
+				 (unsigned long)((OFF_MS - (t - last_key_ms) + 999) / 1000));
+			if (t - last_draw >= 1000)
+				dirty = 1;
+		} else if (!strncmp(status, "Switching off in", 16)) {
+			status[0] = 0;
+			dirty = 1;
 		}
 		/* settings: saved 3 s after the last change */
 		if (settings_changed && t - settings_changed >= 3000 && card_ok)
