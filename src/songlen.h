@@ -9,6 +9,7 @@
  * one time per subtune, and ; comment lines (the HVSC path).  It is a
  * few MB and not sorted, so it is read once from start to end for all
  * the tunes wanted at the same time (the SIDs in one folder).
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_SONGLEN_H
 #define SM_SONGLEN_H

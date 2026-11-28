@@ -1,5 +1,6 @@
 /*
  * simimod - test tones for checking the audio path
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_TONE_H
 #define SM_TONE_H

@@ -1,3 +1,4 @@
+/* simimod. Licence: 0BSD (see COPYING). */
 #ifndef UTF8_H
 #define UTF8_H
 

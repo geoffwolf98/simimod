@@ -1,6 +1,7 @@
 /*
  * simimod - MD5 (RFC 1321), for matching SID files with HVSC's
  * Songlengths.md5 and for checking copies on the card
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_MD5_H
 #define SM_MD5_H

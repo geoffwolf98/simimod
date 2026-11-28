@@ -1,6 +1,7 @@
 /*
  * simimod - PC test of the card code (FatFs, song length cache) on a
  * card image:  make -C host fstest && host/fstest card.img
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,11 +1,91 @@
-Various portions of this software are under different licenses
-including GPL and BSD like licenses.
+simimod: licences and credits
+=============================
 
-The individual license terms are described in the files and directories
-themselves
+simimod's own code
+------------------
 
-Some of the more common license texts are place in the "Licenses"
-directory
+Everything in this repository not listed under "Other people's work"
+below, including the code that came from PicoWikiGuide (the same
+author), is under the Zero-Clause BSD licence (0BSD):
 
-The "XML-Licenses" directory contains licenses applicable to the
-WikiMedia database.
+  Permission to use, copy, modify, and/or distribute this software for
+  any purpose with or without fee is hereby granted.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+  WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
+  WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
+  AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
+  DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
+  PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+  TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+  PERFORMANCE OF THIS SOFTWARE.
+
+That includes the built-in SoundFont (src/basicfont.h), which is made
+from simple waveforms by tools/mksf2.py, with no samples from anywhere
+else.
+
+
+Other people's work
+-------------------
+
+Each keeps its own licence; the original notices are kept in the files.
+Where simimod changed a file, the change is described at its top.
+
+* micromod (third_party/micromod)
+  Martin Cameron, https://github.com/martincameron/micromod
+  BSD 3-clause licence: third_party/micromod/LICENCE.txt
+  Changed: a function to read the play position.
+
+* cSID-light (third_party/csid)
+  Hermit (Mihaly Horvath), http://hermit.sidrip.com, taken from possan's
+  csid-mod, https://github.com/possan/csid-mod
+  Licence: "Do what you want with this code, but please mention me as
+  its original author."
+  Changed: single precision maths, waveform and filter tables, skipping
+  ahead, one memory block, details for the screen (see the top of
+  csid.c). csid_wf.h is made by tools/mkcsidwf.c from cSID's formula.
+
+* TinySoundFont (third_party/tsf)
+  Bernhard Schelling, https://github.com/schellingb/TinySoundFont
+  MIT licence: third_party/tsf/LICENSE
+  Changed: samples played from where they are (flash), fixed point
+  sample position, single precision filter (see the top of tsf.h).
+
+* FatFs R0.16 (third_party/fatfs)
+  ChaN, http://elm-chan.org/fsw/ff/
+  1-clause BSD style licence: third_party/fatfs/LICENSE.txt
+  Changed: settings only (top of ffconf.h).
+
+* src/inflate.c: a raw deflate decoder after puff.c by Mark Adler
+  (zlib licence; see the notice in the file).
+
+* Fonts (fonts/fonts.c): bitmaps made from the Liberation fonts
+  (Liberation Serif, Liberation Sans, Liberation Sans Bold), digitized
+  data by Ascender Corporation, published by Red Hat. Liberation 1.x is
+  under the GNU GPL version 2 with the font embedding exception (using
+  the fonts in a program does not put the program under the GPL);
+  Liberation 2.x is under the SIL Open Font Licence 1.1.
+
+Built with, not included in this repository:
+
+* Raspberry Pi Pico SDK (BSD 3-clause), Raspberry Pi Ltd.
+* lwIP TCP/IP stack (BSD 3-clause), Adam Dunkels and the lwIP authors.
+* cyw43-driver (Wi-Fi), Georg Robotics and Raspberry Pi: free to use
+  on Raspberry Pi's own chips (its LICENSE.RP). The Wi-Fi chip's
+  firmware comes into the UF2 through it, on the same terms.
+
+
+Thanks for facts and formats (no code taken)
+--------------------------------------------
+
+* ClockworkPi: the PicoCalc's LCD set-up and keyboard registers
+  (picocalc examples, picocalc_keyboard firmware).
+* libsidplayfp: how HVSC's song length fingerprint is worked out
+  (re-written here from the description in its source).
+* The High Voltage SID Collection (HVSC): the Songlengths.md5 list.
+* TheKiwil's PicoCalc_FTP: the layout of config_ftp.conf, used here so
+  both read the same file.
+* RFC 1321 (MD5), and the ProTracker, PSID, Standard MIDI File and
+  SoundFont 2 formats.
+
+No music, SoundFonts or SID tunes are included.

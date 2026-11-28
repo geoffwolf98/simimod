@@ -1,6 +1,7 @@
 /*
  * simimod - FatFs disk layer for PC tests: a card image file
  * (SM_IMAGE environment variable, default card.img)
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdio.h>
 #include <stdlib.h>

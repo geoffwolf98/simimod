@@ -6,6 +6,7 @@
  * part (from 8 KB).  Places are worked out from the window, as in
  * PicoWikiGuide's dictflash.c.  Writing uses flash_safe_execute, which
  * stops core 1 (the sound) while the flash is busy.
+ * Licence: 0BSD (see COPYING).
  */
 #include <string.h>
 #include <stdlib.h>

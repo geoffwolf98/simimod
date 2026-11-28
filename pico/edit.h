@@ -1,5 +1,6 @@
 /*
  * simimod - the module editor (a tracker): patterns, song order, samples
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_EDIT_H
 #define SM_EDIT_H

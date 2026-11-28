@@ -1,6 +1,7 @@
 /*
- * PicoWikiGuide - PicoCalc LCD driver (init sequence from ClockworkPi's
+ * simimod (from PicoWikiGuide) - PicoCalc LCD driver (init sequence from ClockworkPi's
  * picocalc examples, rewritten)
+ * Licence: 0BSD (see COPYING).
  */
 #include <string.h>
 #include "pico/stdlib.h"

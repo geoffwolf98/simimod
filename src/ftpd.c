@@ -1,5 +1,6 @@
 /*
  * simimod - a small FTP server over FatFs (see ftpd.h)
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdio.h>
 #include <stdarg.h>
@@ -223,6 +224,7 @@ void ftpd_pump(void)
 		if (n <= 0)
 			return;
 		buf_off += n;
+		st.activity++;
 		if (xfer == X_RETR)
 			st.bytes_out += (uint64_t)n;
 	}
@@ -337,6 +339,7 @@ int ftpd_data_rx(const uint8_t *b, int n)
 		return -1;
 	}
 	st.bytes_in += (uint64_t)n;
+	st.activity++;
 	return 0;
 }
 
@@ -397,6 +400,7 @@ static void command(char *s)
 	char path[PATH_MAX_LEN];
 	int k = 0;
 
+	st.activity++;
 	while (*arg && *arg != ' ' && k < 7)
 		cmd[k++] = (char)toupper((unsigned char)*arg++);
 	cmd[k] = 0;

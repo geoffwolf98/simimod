@@ -4,6 +4,7 @@
  * start-up) so the PicoCalc keeps them in flash instead of RAM.
  *
  *   cc -O2 -o mkcsidwf tools/mkcsidwf.c -lm && ./mkcsidwf > third_party/csid/csid_wf.h
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdio.h>
 #include <math.h>

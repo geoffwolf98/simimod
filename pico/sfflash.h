@@ -7,6 +7,7 @@
  * at its start records which file it holds and an MD5 of it, checked once
  * a session, so another app that wrote over the area is noticed and the
  * font copied again.
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_SFFLASH_H
 #define SM_SFFLASH_H

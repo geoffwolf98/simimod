@@ -6,6 +6,7 @@
  * The protocol is here; the network is the caller's (lwIP on the
  * PicoCalc, sockets on a PC), through ftpd_io_t.  Not thread safe: call
  * everything from one place.
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_FTPD_H
 #define SM_FTPD_H
@@ -41,6 +42,7 @@ typedef struct ftpd_stat {
 	uint32_t files_in, files_out;
 	uint64_t bytes_in, bytes_out;
 	int busy;			/* a transfer going on */
+	uint32_t activity;		/* goes up with every command and every piece of data */
 } ftpd_stat_t;
 const ftpd_stat_t *ftpd_status(void);
 

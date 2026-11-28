@@ -3,6 +3,7 @@
  *
  * micromod keeps its state in globals, so there is one player.  The
  * module data must stay in memory while it plays.
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_MODPLAY_H
 #define SM_MODPLAY_H

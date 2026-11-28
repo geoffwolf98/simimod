@@ -5,6 +5,7 @@
  * records (all little-endian 32 bit), then records of
  *     md5[16], n (16 bit), n lengths in ms (32 bit)
  * n = 0 means "not in the list" (so it is not looked for again).
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdlib.h>
 #include <string.h>

@@ -1,6 +1,7 @@
 /*
- * PicoWikiGuide - PicoCalc keyboard: the STM32 on I2C1 (SDA 6, SCL 7,
+ * simimod (from PicoWikiGuide) - PicoCalc keyboard: the STM32 on I2C1 (SDA 6, SCL 7,
  * address 0x1F)
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef PWG_KBD_H
 #define PWG_KBD_H

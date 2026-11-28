@@ -1,5 +1,6 @@
 /*
  * simimod - small helpers over FatFs for whole files
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_STORE_H
 #define SM_STORE_H

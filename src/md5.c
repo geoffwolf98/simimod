@@ -1,5 +1,6 @@
 /*
  * simimod - MD5 (RFC 1321)
+ * Licence: 0BSD (see COPYING).
  */
 #include <string.h>
 #include "md5.h"

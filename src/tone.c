@@ -1,6 +1,7 @@
 /*
  * simimod - test tones: a sine per channel from a 256 entry table with
  * linear interpolation
+ * Licence: 0BSD (see COPYING).
  */
 #include <math.h>
 #include "tone.h"

@@ -1,5 +1,6 @@
 /*
- * zimwiki - bitmap fonts
+ * simimod (from PicoWikiGuide) - bitmap fonts
+ * Licence: 0BSD (see COPYING).
  */
 #include "font.h"
 #include "gfx.h"

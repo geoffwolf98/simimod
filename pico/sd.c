@@ -1,5 +1,6 @@
 /*
- * PicoWikiGuide - SD card driver (SPI mode)
+ * simimod (from PicoWikiGuide) - SD card driver (SPI mode)
+ * Licence: 0BSD (see COPYING).
  */
 #include <string.h>
 #include "pico/stdlib.h"

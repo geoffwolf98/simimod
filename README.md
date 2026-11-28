@@ -5,10 +5,20 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.7.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
+Version 0.7.2 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## Changes
 
+* 0.7.2: the `SIMIMOD` folder is made on the card if it is not there.
+  FTP mode switches off after 10 minutes with no key and no FTP
+  activity (commands or data; a client only connected no longer keeps
+  it on), with a 30 second warning. Licences: simimod's own code is
+  0BSD, and everyone else's work is credited (see COPYING and Credits
+  below). The fonts not used are left out (the UF2 is about 300 KB
+  smaller).
+* 0.7.1: leaving FTP mode (or the editor) after more than 5 minutes no
+  longer switches off at once: the idle timer took the time from before
+  it started.
 * 0.7.0: the module editor, a tracker: E on a .MOD edits it, Ctrl+N
   makes a new one. Pattern grid with note entry from the keyboard,
   effects in hex, copy and paste of patterns, live playback following
@@ -86,9 +96,9 @@ Version 0.7.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## On the PicoCalc
 
-1. Make a folder `SIMIMOD` in the top of the SD card (FAT32 or exFAT)
-   and put .MOD, .SID and .MID files in it (folders inside it are
-   fine; long names are fine).
+1. Put .MOD, .SID and .MID files in a folder `SIMIMOD` in the top of
+   the SD card (FAT32 or exFAT; folders inside it and long names are
+   fine). simimod makes the folder if it is not there.
 2. Copy `simimod-VERSION.uf2` into the card's `pico2-apps` folder and
    choose it from pelrun's UF2 loader menu (or hold BOOTSEL and copy it
    to the Pico's drive).
@@ -212,8 +222,9 @@ Up to 24 notes sound at once. MIDI files up to 256 KB.
 
 After 5 minutes with no key pressed and nothing playing (paused counts
 as nothing), simimod switches off; the last 30 seconds are shown, and
-any key starts the 5 minutes again. In FTP mode a connected client
-keeps it on.
+any key starts the 5 minutes again. In FTP mode it is 10 minutes with
+no key and no FTP commands or data (a client that is only connected
+does not count).
 
 ## FTP mode
 
@@ -258,7 +269,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.7.0.uf2
+    cp build-pico/simimod.uf2 simimod-0.7.2.uf2
 
 PC test (any Linux with gcc):
 
@@ -305,6 +316,33 @@ PC test (any Linux with gcc):
    than 4 channels for new modules, undo. Big modules in PSRAM, pattern view, play a whole folder, screen off while
    playing, battery switch-off.
 
+## Credits
+
+simimod is built on other people's work, with thanks:
+
+* **micromod** by Martin Cameron plays the modules (BSD licence).
+* **cSID-light** by Hermit (Mihály Horváth), through possan's csid-mod,
+  emulates the C64 and its SID chip.
+* **TinySoundFont** by Bernhard Schelling plays MIDI with SoundFonts
+  (MIT licence).
+* **FatFs** by ChaN reads and writes the SD card (BSD style licence).
+* **puff.c** by Mark Adler is the basis of the small deflate decoder
+  (zlib licence).
+* The **Liberation fonts** (Ascender Corporation, Red Hat) are the
+  letters on the screen.
+* The **Raspberry Pi Pico SDK**, **lwIP** (Adam Dunkels and others) and
+  the **cyw43-driver** (Georg Robotics, Raspberry Pi) run the hardware
+  and the Wi-Fi.
+* **ClockworkPi** documented the PicoCalc's screen and keyboard.
+* **libsidplayfp** showed how HVSC's song length fingerprint is made,
+  and the **High Voltage SID Collection** keeps the song length list.
+* **TheKiwil's PicoCalc_FTP** set the `config_ftp.conf` layout.
+
+Changes made to other people's code are noted at the top of each file.
+
 ## Licence
 
-As PicoWikiGuide: see `COPYING` and the notes in each file.
+simimod's own code is under the Zero-Clause BSD licence (0BSD): use it
+for anything, no conditions. The parts by other people keep their own
+licences, all of them permissive; `COPYING` lists each with its author,
+licence and source. No music, SoundFonts or SID tunes are included.

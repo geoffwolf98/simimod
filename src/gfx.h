@@ -1,7 +1,8 @@
 /*
- * PicoWikiGuide - drawing on a 2 bit per pixel frame buffer (4 greys):
+ * simimod (from PicoWikiGuide) - drawing on a 2 bit per pixel frame buffer (4 greys):
  * rows of `stride` bytes, 4 pixels a byte, MSB first, 0 = white,
  * 3 = black.
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef GFX_H
 #define GFX_H

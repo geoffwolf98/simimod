@@ -1,5 +1,6 @@
 /*
  * simimod - .MID playback (see midiplay.h)
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdlib.h>
 #include <string.h>

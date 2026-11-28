@@ -4,6 +4,7 @@
  * TinySoundFont with a SoundFont in memory (flash).
  *
  * One player.  The file and the font must stay in memory while it plays.
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_MIDIPLAY_H
 #define SM_MIDIPLAY_H

@@ -1,5 +1,5 @@
 /*
- * PicoWikiGuide - sending only the changed rows of the screen
+ * simimod (from PicoWikiGuide) - sending only the changed rows of the screen
  *
  * The frame buffer (2 bit grey) with the colour pictures over it
  * (overlay.h) goes to a display that keeps what it was sent: only rows
@@ -7,6 +7,7 @@
  * if its frame buffer bytes did, or if a colour picture covers it now or
  * did last time and the pictures changed.  The LCD driver sends rows over
  * SPI with this; the tests send them to a simulated panel.
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef PRESENT_H
 #define PRESENT_H

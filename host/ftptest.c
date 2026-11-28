@@ -2,6 +2,7 @@
  * simimod - PC test of the FTP server (src/ftpd.c) over sockets, on a
  * card image:  host/ftptest card.img [port]   then use any FTP client
  * (passive mode) on 127.0.0.1.  Stops when the client disconnects.
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdio.h>
 #include <stdlib.h>

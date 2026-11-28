@@ -1,6 +1,7 @@
 /*
- * PicoWikiGuide - PicoCalc keyboard controller (register layout from
+ * simimod (from PicoWikiGuide) - PicoCalc keyboard controller (register layout from
  * ClockworkPi's picocalc_keyboard firmware)
+ * Licence: 0BSD (see COPYING).
  */
 #include "pico/stdlib.h"
 #include "hardware/i2c.h"

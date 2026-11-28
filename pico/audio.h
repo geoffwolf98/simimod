@@ -6,6 +6,7 @@
  * (A in the low half, B in the high half), so one word per stereo
  * sample.  Two DMA channels chained in a ping-pong; core 1 refills the
  * buffer that has just finished by calling the source.
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_AUDIO_H
 #define SM_AUDIO_H

@@ -1,6 +1,7 @@
 /*
- * PicoWikiGuide - SD card in SPI mode on SPI0: SCK 18, MOSI 19,
+ * simimod (from PicoWikiGuide) - SD card in SPI mode on SPI0: SCK 18, MOSI 19,
  * MISO 16, CS 17
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef PWG_SD_H
 #define PWG_SD_H

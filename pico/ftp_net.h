@@ -1,6 +1,7 @@
 /*
  * simimod - FTP mode's network side: Wi-Fi (CYW43) and lwIP raw TCP for
  * the server in src/ftpd.c.  Polled: call ftpnet_poll() often.
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_FTP_NET_H
 #define SM_FTP_NET_H

@@ -1,5 +1,6 @@
 /*
  * simimod - what main.c shares with the other screens (the editor)
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_UI_H
 #define SM_UI_H

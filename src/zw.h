@@ -1,13 +1,14 @@
 /*
- * PicoWikiGuide - offline wikis on the ClockworkPi PicoCalc
- * Common definitions shared by every module (from WikiReader Gen2).
+ * simimod (from PicoWikiGuide) - common definitions: version, error codes,
+ * memory and byte order helpers
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef ZW_H
 #define ZW_H
 
-/* release number: shown on the help screen and by zimprep --version */
+/* release number: shown in the top bar */
 #define PWG_VERSION SM_VERSION
-#define SM_VERSION "0.7.0"
+#define SM_VERSION "0.7.2"
 
 #include <stdint.h>
 #include <stddef.h>
@@ -27,7 +28,7 @@ enum {
 	ZW_ENOTFOUND = -4,
 	ZW_ERANGE = -5,
 	ZW_EUNSUPPORTED = -6,
-	ZW_ECANCEL = -7,	/* stopped by the reader (a tap while opening) */
+	ZW_ECANCEL = -7,	/* stopped (Esc) */
 };
 
 /* memory (implemented by the platform layer) */
@@ -36,8 +37,7 @@ void *zw_calloc(size_t size);
 void zw_free(void *p);
 void *zw_realloc(void *p, size_t old_size, size_t new_size);
 
-/* little-endian readers (ZIM is little-endian, C33 is too, but the
- * data is unaligned so read bytewise) */
+/* little-endian readers (the data may be unaligned, so read bytewise) */
 static inline uint16_t zw_rd16(const uint8_t *p)
 {
 	return (uint16_t)(p[0] | (p[1] << 8));

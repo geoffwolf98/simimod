@@ -3,6 +3,7 @@
  *
  * The file list of the SD card's SIMIMOD folder (folders, .MOD, .SID,
  * .MID), .MOD and .SID playback with a now-playing screen, test tones.
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdio.h>
 #include <string.h>
@@ -39,8 +40,7 @@
 #define MAX_MOD    (448u * 1024u)	/* largest module tried (RAM decides) */
 #define MAX_SID    (0x7e + 65536u)
 #define MAX_MID    (256u * 1024u)
-#define OFF_MS     (5u * 60000u)	/* nothing pressed for this long: switch off */
-#define OFF_WARN_MS 30000u
+#define FTP_OFF_MS (10u * 60000u)	/* FTP mode: no key and no FTP activity this long */
 
 /* what the shared code expects from a platform */
 zw_stats_t zw_stats;
@@ -548,6 +548,7 @@ void power_off(void)
 /* ---- FTP mode (Shift+F; Esc ends it) ---- */
 
 #define FTP_CONF "/config_ftp.conf"	/* the same file as PicoCalc_FTP */
+static int ftp_off_in;			/* seconds to the idle switch-off, 0 if not near */
 
 /* "key=value" from the config text; 0 if found */
 static int conf_get(const char *text, const char *key, char *out, size_t outlen)
@@ -617,7 +618,12 @@ static void draw_ftp(int net, const char *ssid, const char *user, const char *pa
 		txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
 	}
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 20, SCREEN_W, BLACK);
-	txt(4, SCREEN_H - 5, FONT_SMALLL, "Esc: stop FTP (Wi-Fi off)", BLACK);
+	if (ftp_off_in) {
+		snprintf(s, sizeof(s), "Idle: switching off in %d s (press a key)", ftp_off_in);
+		txt(4, SCREEN_H - 5, FONT_SMALLL, s, BLACK);
+	} else {
+		txt(4, SCREEN_H - 5, FONT_SMALLL, "Esc: stop FTP (Wi-Fi off)", BLACK);
+	}
 	lcd_present(fb);
 }
 
@@ -626,6 +632,7 @@ static void ftp_mode(void)
 	char conf[512], ssid[64], wpass[64], user[64], pass[64];
 	uint32_t n, last = 0;
 	int net, code, state, off_after = 0;
+	uint32_t seen_activity = 0;
 
 	if (!card_ok) {
 		strcpy(status, "No SD card");
@@ -655,12 +662,18 @@ static void ftp_mode(void)
 			if (code == KC_ESC && state == KS_PRESSED)
 				goto out;
 		}
-		if (ftpd_status()->connected || (int32_t)(t - last_key_ms) < 0)	/* a client counts as use */
+		/* idle: FTP commands and data count as use, a client just being
+		 * connected does not; 10 minutes, then Wi-Fi off and switch off */
+		if (ftpd_status()->activity != seen_activity) {
+			seen_activity = ftpd_status()->activity;
 			last_key_ms = t;
-		else if (t - last_key_ms >= OFF_MS) {
-			off_after = 1;	/* idle with Wi-Fi on: stop and switch off */
+		}
+		if ((int32_t)(t - last_key_ms) >= (int32_t)FTP_OFF_MS) {
+			off_after = 1;
 			goto out;
 		}
+		ftp_off_in = (int32_t)(t - last_key_ms) >= (int32_t)(FTP_OFF_MS - OFF_WARN_MS)
+				     ? (int)((FTP_OFF_MS - (t - last_key_ms) + 999) / 1000) : 0;
 		if (t - last >= 250) {
 			last = t;
 			draw_ftp(net, ssid, user, pass);
@@ -1248,8 +1261,10 @@ int main(void)
 	strcpy(status, "Starting...");
 	draw();
 
-	if (f_mount(&fs, "", 1) == FR_OK)
+	if (f_mount(&fs, "", 1) == FR_OK) {
 		card_ok = 1;
+		f_mkdir(MUSIC_DIR);	/* made the first time (already there: nothing happens) */
+	}
 	settings_load();
 	load_dir();
 	{
@@ -1330,8 +1345,11 @@ int main(void)
 		}
 		/* idle switch-off: 5 minutes with no key and no music.  Times are
 		 * compared signed, so a time set later than t counts as just now. */
-		if ((playing >= 0 && !paused) || tone_mode || (int32_t)(t - last_key_ms) < 0) {
+		if ((playing >= 0 && !paused) || tone_mode) {
 			last_key_ms = t;
+		} else if ((int32_t)(t - last_key_ms) < 0) {
+			/* set during this pass (after FTP mode, the editor, a key):
+			 * newer than t, so leave it; t is stale */
 		} else if (t - last_key_ms >= OFF_MS) {
 			power_off();
 			last_key_ms = now_ms();	/* the keyboard could not switch off */

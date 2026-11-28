@@ -1,5 +1,5 @@
 /*
- * PicoWikiGuide - colour pictures over the grey screen
+ * simimod (from PicoWikiGuide) - colour pictures over the grey screen
  *
  * The screen is drawn in 2 bit grey into the frame buffer.  A colour
  * picture is not: it is a rectangle of RGB332 pixels (in the picture
@@ -9,6 +9,7 @@
  * buffer, so a changed screen can never leave a picture half painted
  * over: the rows a picture covers, now or at the last present, are sent
  * again whenever the list changes.
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef OVERLAY_H
 #define OVERLAY_H

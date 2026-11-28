@@ -5,6 +5,7 @@
  * cSID keeps its state in globals: one player.  sidplay_open copies the
  * file into one allocation with cSID's 64 KB C64 memory and tables, so
  * the caller can free its copy at once (fewer holes in the heap).
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_SIDPLAY_H
 #define SM_SIDPLAY_H

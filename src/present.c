@@ -1,5 +1,6 @@
 /*
- * PicoWikiGuide - sending only the changed rows of the screen
+ * simimod (from PicoWikiGuide) - sending only the changed rows of the screen
+ * Licence: 0BSD (see COPYING).
  */
 #include "present.h"
 #include "overlay.h"

@@ -6,6 +6,7 @@
  * /SIMIMOD/SONGLEN.MD5 or /SONGLEN.MD5.  The cache, /SIMIMOD/LENCACHE.BIN,
  * holds each tune looked up (found or not) and is started again when the
  * list changes (its size or date).
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_LENCACHE_H
 #define SM_LENCACHE_H

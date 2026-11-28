@@ -1,5 +1,6 @@
 /*
  * simimod - PicoCalc PWM + DMA audio (see audio.h)
+ * Licence: 0BSD (see COPYING).
  */
 #include <string.h>
 #include "pico/stdlib.h"

@@ -1,5 +1,6 @@
 /*
  * simimod - small helpers over FatFs for whole files (see store.h)
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdlib.h>
 #include <string.h>

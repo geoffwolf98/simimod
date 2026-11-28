@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-simimod - makes the built-in fallback SoundFont (src/basicfont.h): a small
+simimod (Licence: 0BSD, see COPYING) - makes the built-in fallback SoundFont (src/basicfont.h): a small
 General MIDI set from simple waveforms made here (no samples from anyone
 else), used when there is no .sf2 in the card's SIMIMOD folder.
 

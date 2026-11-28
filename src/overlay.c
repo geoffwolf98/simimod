@@ -1,5 +1,6 @@
 /*
- * PicoWikiGuide - colour pictures over the grey screen
+ * simimod (from PicoWikiGuide) - colour pictures over the grey screen
+ * Licence: 0BSD (see COPYING).
  */
 #include "overlay.h"
 #include "gfx.h"

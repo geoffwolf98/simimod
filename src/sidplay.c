@@ -1,5 +1,6 @@
 /*
  * simimod - .SID playback through cSID-light (see sidplay.h)
+ * Licence: 0BSD (see COPYING).
  */
 #include <string.h>
 #include <stdlib.h>

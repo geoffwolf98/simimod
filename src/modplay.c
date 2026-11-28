@@ -1,5 +1,6 @@
 /*
  * simimod - .MOD playback through micromod (see modplay.h)
+ * Licence: 0BSD (see COPYING).
  */
 #include <string.h>
 #include "zw.h"

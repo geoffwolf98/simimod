@@ -1,8 +1,9 @@
 /*
- * PicoWikiGuide - PicoCalc LCD (ST7365P, ILI9488 compatible, 320 x 320)
+ * simimod (from PicoWikiGuide) - PicoCalc LCD (ST7365P, ILI9488 compatible, 320 x 320)
  * on SPI1: SCK 10, MOSI 11, MISO 12, CS 13, DC 14, RST 15.
  * Pixels go out as 18 bit colour (3 bytes), as ClockworkPi's code does.
  * The frame buffer has 2 bits a pixel (4 greys).
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef PWG_LCD_H
 #define PWG_LCD_H

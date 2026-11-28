@@ -6,6 +6,7 @@
  *                   host/smwav TUNE.SID out.wav [rate] [seconds] [subtune]
  *                   host/smwav SONG.MID out.wav [rate] [seconds] [font.sf2]
  * (a SID has no end: 60 s unless seconds is given)
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdio.h>
 #include <stdlib.h>

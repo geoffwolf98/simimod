@@ -1,5 +1,6 @@
 /*
  * simimod - FTP mode's network side (see ftp_net.h)
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdio.h>
 #include <string.h>

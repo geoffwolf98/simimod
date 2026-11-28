@@ -1,5 +1,6 @@
 /*
  * simimod - FatFs disk layer for the PicoCalc's SD card (pico/sd.c)
+ * Licence: 0BSD (see COPYING).
  */
 #include "ff.h"
 #include "diskio.h"

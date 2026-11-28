@@ -1,5 +1,6 @@
 /*
  * simimod - SID tune lengths from HVSC's Songlengths.md5 (see songlen.h)
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdlib.h>
 #include <string.h>

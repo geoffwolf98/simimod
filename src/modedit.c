@@ -6,6 +6,7 @@
  * endian), song length (950), restart (951), 128 orders (952), tag
  * (1080: "M.K." for 4 channels, "6CHN", "8CHN" ...), then the patterns
  * (64 rows x channels x 4 bytes), then the samples one after another.
+ * Licence: 0BSD (see COPYING).
  */
 #include <string.h>
 #include <stdlib.h>

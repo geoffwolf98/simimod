@@ -6,6 +6,7 @@
  * straight away, and saving writes the buffer.  Changes that move data
  * (patterns or samples added or resized) shift what follows; stop the
  * player first and start it again after.
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_MODEDIT_H
 #define SM_MODEDIT_H

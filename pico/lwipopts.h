@@ -2,6 +2,7 @@
  * simimod - lwIP settings for FTP mode: no OS (polled), TCP only as
  * needed, and memory from the heap (MEM_LIBC_MALLOC, MEMP_MEM_MALLOC) so
  * the network takes RAM only while FTP mode is on.
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef SM_LWIPOPTS_H
 #define SM_LWIPOPTS_H

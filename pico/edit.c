@@ -4,6 +4,7 @@
  * Three screens: the pattern (a tracker grid), the song order and the
  * samples, with F5 for the keys.  The module is edited in place in its
  * .MOD form (src/modedit.c), so what plays is what will be saved.
+ * Licence: 0BSD (see COPYING).
  */
 #include <stdio.h>
 #include <string.h>
@@ -749,8 +750,10 @@ void edit_run(const char *p)
 				key_smp(code);
 		}
 		/* idle: switch off, keeping unsaved work in NAME.autosave.mod */
-		if (playing || (int32_t)(t - last_key_ms) < 0) {
+		if (playing) {
 			last_key_ms = t;
+		} else if ((int32_t)(t - last_key_ms) < 0) {
+			/* set during this pass (a prompt): newer than t, leave it */
 		} else if (t - last_key_ms >= OFF_MS) {
 			if (modified) {
 				char nm[96], ap[300];

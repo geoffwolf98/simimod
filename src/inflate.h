@@ -1,5 +1,6 @@
 /*
- * PicoWikiGuide - small raw deflate decoder
+ * simimod (from PicoWikiGuide) - small raw deflate decoder
+ * Licence: 0BSD (see COPYING).
  */
 #ifndef INFLATE_H
 #define INFLATE_H
