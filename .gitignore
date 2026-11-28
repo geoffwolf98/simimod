@@ -3,3 +3,4 @@ build-pico/
 host/smwav
 host/csid.o
 host/fstest
+host/ftptest

@@ -1,11 +1,15 @@
 # simimod firmware for the PicoCalc (Raspberry Pi Pico 2 / 2 W)
 #
 #   export PICO_SDK_PATH=~/CLAUDE/pico/sdk-pico      (version 2.x)
-#   cmake -S pico -B build-pico -DPICO_BOARD=pico2
+#   cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
 #   make -C build-pico -j
 #
 # makes build-pico/simimod.uf2
 cmake_minimum_required(VERSION 3.13)
+# Pico 2 W: FTP mode needs its Wi-Fi chip
+if(NOT DEFINED PICO_BOARD)
+	set(PICO_BOARD pico2_w)
+endif()
 include(pico_sdk_import.cmake)
 project(simimod C CXX ASM)
 set(CMAKE_C_STANDARD 11)
@@ -16,7 +20,7 @@ include_directories(${TOP}/src ${TOP}/fonts ${TOP}/third_party/micromod ${TOP}/t
 
 
 add_executable(simimod
-	main.c audio.c lcd.c kbd.c sd.c diskio_sd.c
+	main.c audio.c lcd.c kbd.c sd.c diskio_sd.c ftp_net.c ${TOP}/src/ftpd.c
 	${TOP}/src/store.c ${TOP}/src/lencache.c
 	${TOP}/third_party/fatfs/ff.c ${TOP}/third_party/fatfs/ffsystem.c ${TOP}/third_party/fatfs/ffunicode.c
 	${TOP}/src/tone.c ${TOP}/src/modplay.c ${TOP}/third_party/micromod/micromod.c
@@ -24,7 +28,7 @@ add_executable(simimod
 	${TOP}/src/font.c ${TOP}/src/inflate.c ${TOP}/src/gfx.c
 	${TOP}/src/overlay.c ${TOP}/src/present.c ${TOP}/fonts/fonts.c)
 target_compile_definitions(simimod PRIVATE PICO_STACK_SIZE=0x1000 PICO_CORE1_STACK_SIZE=0x1000 PICO_MALLOC_PANIC=0)
-target_link_libraries(simimod pico_stdlib pico_multicore hardware_spi hardware_i2c hardware_pwm
+target_link_libraries(simimod pico_stdlib pico_multicore pico_cyw43_arch_lwip_poll hardware_spi hardware_i2c hardware_pwm
 	hardware_dma hardware_watchdog)
 pico_enable_stdio_usb(simimod 0)
 pico_enable_stdio_uart(simimod 0)

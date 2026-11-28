@@ -7,8 +7,10 @@ smwav: $(SRC) $(TOP)/third_party/csid/csid.c
 	$(CC) $(CFLAGS) $(INC) -c -fsingle-precision-constant -w -o csid.o $(TOP)/third_party/csid/csid.c
 	$(CC) $(CFLAGS) $(INC) -o $@ $(SRC) csid.o -lm
 clean:
-	rm -f smwav csid.o fstest
+	rm -f smwav csid.o fstest ftptest
 
 FATFS = $(TOP)/third_party/fatfs/ff.c $(TOP)/third_party/fatfs/ffsystem.c $(TOP)/third_party/fatfs/ffunicode.c
 fstest: fstest.c diskio_img.c $(TOP)/src/store.c $(TOP)/src/lencache.c $(TOP)/src/songlen.c $(TOP)/src/md5.c $(FATFS)
 	$(CC) $(CFLAGS) -Wno-unused-parameter $(INC) -o $@ $^
+ftptest: ftptest.c diskio_img.c $(TOP)/src/ftpd.c $(FATFS)
+	$(CC) $(CFLAGS) -Wno-unused-parameter -Wno-format-truncation $(INC) -o $@ $^

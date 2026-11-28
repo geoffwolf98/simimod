@@ -5,10 +5,14 @@ or 2 W: tracker modules (.MOD), C64 SID tunes (.SID) and MIDI files
 (.MID) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.4.1 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
+Version 0.5.0 (28 Nov 2026): .MOD and .SID playback. MIDI comes next.
 
 ## Changes
 
+* 0.5.0: FTP mode: Shift+F joins Wi-Fi and shares the whole card over
+  FTP (passive mode, binary only, long names, resume); Esc stops it and
+  switches Wi-Fi off. It reads the same `config_ftp.conf` as
+  PicoCalc_FTP. Needs a Pico 2 W; the build is now for `pico2_w`.
 * 0.4.1: Shift+R restarts simimod, Shift+O switches off (both stop
   the music and save settings first). A big module after a SID no
   longer says "not enough memory" the first time: the SID player now
@@ -89,6 +93,7 @@ Keys:
 | 4 | 440 Hz left, 660 Hz right |
 | 0 or Space | stop |
 | Shift+M | back to the UF2 loader's menu |
+| Shift+F | FTP mode (Esc stops it) |
 | Shift+R | restart simimod |
 | Shift+O | switch off |
 
@@ -134,6 +139,27 @@ The bottom lines show the sample rate, volume, how much of core 1 the
 sound takes, and "clicks": buffers that were not ready in time (should
 stay 0).
 
+## FTP mode
+
+Shift+F stops the music, joins your Wi-Fi and shares the whole SD card
+over FTP; the screen shows the address (`ftp://a.b.c.d`), the user and
+password, and what is being sent. Esc stops it and switches Wi-Fi off
+(it uses RAM and battery only while on).
+
+It needs `config_ftp.conf` in the top folder of the card, the same file
+as TheKiwil's PicoCalc_FTP:
+
+    ssid=Your_WiFi_SSID
+    password=Your_WiFi_Password
+    ftp_user=FTP_Username
+    ftp_password=FTP_Password
+
+Use any FTP client (FileZilla, WinSCP, `lftp`, `curl`) in passive mode
+(the usual default) on port 21; data ports are 21000 to 21009. Active
+mode is not supported. Transfers are always binary, so files arrive
+exactly as sent. Plain FTP sends the password unencrypted: use it on
+your own network. Writing to the card is slower than reading.
+
 ## How the sound works
 
 GP26 (left) and GP27 (right) are PWM slice 5, channels A and B, wrap
@@ -147,14 +173,16 @@ buffer that has just played by calling the current source
 
 ## Build
 
-Needs the Pico SDK 2.x and the Arm GCC toolchain.
+Needs the Pico SDK 2.x (with its `lib/cyw43-driver` and `lib/lwip`
+submodules, for FTP mode: `git -C $PICO_SDK_PATH submodule update --init`)
+and the Arm GCC toolchain.
 
     cd ~/CLAUDE/pico/simimod
     export PICO_SDK_PATH=~/CLAUDE/pico/sdk-pico
     rm -rf build-pico
-    cmake -S pico -B build-pico -DPICO_BOARD=pico2
+    cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.4.1.uf2
+    cp build-pico/simimod.uf2 simimod-0.5.0.uf2
 
 PC test (any Linux with gcc):
 
@@ -166,8 +194,10 @@ PC test (any Linux with gcc):
 ## Layout
 
 * `pico/`: the PicoCalc side: `main.c` (the app), `audio.c` (PWM + DMA
-  sound), and from PicoWikiGuide `lcd.c`, `kbd.c`, `sd.c`.
-* `src/`: code that does not touch the hardware: `modplay.c` (.MOD
+  sound), `ftp_net.c` and `lwipopts.h` (Wi-Fi and TCP for FTP mode),
+  `diskio_sd.c` (FatFs to the SD card), and from PicoWikiGuide `lcd.c`, `kbd.c`, `sd.c`.
+* `src/`: code that does not touch the hardware: `ftpd.c` (the FTP
+  server), `modplay.c` (.MOD
   playback), `sidplay.c` (.SID playback), `songlen.c` (Songlengths.md5),
   `md5.c`, `store.c` (whole files over FatFs), `lencache.c` (song
   length cache), `tone.c` (test tones),
@@ -182,7 +212,9 @@ PC test (any Linux with gcc):
 * `tools/mkcsidwf.c`: makes cSID's waveform tables.
 * `host/`: PC test programs: `smwav` (music to WAV) and `fstest` (the
   card code on a card image: `mkfs.vfat` an image, `mcopy` files in,
-  run, then `fsck.vfat -n` it).
+  run, then `fsck.vfat -n` it) and `ftptest` (the FTP server on a card
+  image over sockets: `host/ftptest card.img 2121`, then an FTP client
+  on 127.0.0.1 port 2121, user pico, password calc).
 
 ## Next
 

@@ -15,6 +15,8 @@
 #include "ff.h"
 #include "store.h"
 #include "lencache.h"
+#include "ftpd.h"
+#include "ftp_net.h"
 #include "overlay.h"
 #include "lcd.h"
 #include "kbd.h"
@@ -64,6 +66,7 @@ static entry_t ent[MAX_ENTRIES];
 static int nent, sel, top;
 static char status[128];
 static int battery = -1;
+static uint32_t last_battery_ms;
 static tone_t tone;
 static int tone_mode;			/* 0 off, else the key that started it */
 
@@ -439,7 +442,7 @@ static void draw(void)
 
 	/* keys */
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
-	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  Esc up  P playing  C check  Shift+R/O/M", BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  Esc up  P playing  C check  Shift+F/R/O/M", BLACK);
 	txt(4, SCREEN_H - 5, FONT_SMALLL, "Tones: 1 both  2 left  3 right  4 L440/R660  0 stop", BLACK);
 	lcd_present(fb);
 }
@@ -489,6 +492,146 @@ static void power_off(void)
 		sleep_ms(50);
 	}
 	status[0] = 0;
+}
+
+/* ---- FTP mode (Shift+F; Esc ends it) ---- */
+
+#define FTP_CONF "/config_ftp.conf"	/* the same file as PicoCalc_FTP */
+
+/* "key=value" from the config text; 0 if found */
+static int conf_get(const char *text, const char *key, char *out, size_t outlen)
+{
+	size_t kl = strlen(key);
+	const char *p = text;
+	while (p && *p) {
+		const char *e = strchr(p, '\n'), *end = e ? e : p + strlen(p);
+		while (*p == ' ' || *p == '\t')
+			++p;
+		if (!strncmp(p, key, kl) && p[kl] == '=') {
+			const char *v = p + kl + 1;
+			size_t n = (size_t)(end - v);
+			while (n && (v[n - 1] == '\r' || v[n - 1] == ' ' || v[n - 1] == '\t'))
+				n--;
+			if (n >= outlen)
+				n = outlen - 1;
+			memcpy(out, v, n);
+			out[n] = 0;
+			return 0;
+		}
+		p = e ? e + 1 : NULL;
+	}
+	return -1;
+}
+
+static void draw_ftp(int net, const char *ssid, const char *user, const char *pass)
+{
+	char s[160];
+	const ftpd_stat_t *st = ftpd_status();
+	int y = TOP_H + 30;
+	memset(fb, 0, sizeof(fb));
+	ov_clear();
+	top_bar();
+	txt(8, y, FONT_TITLEL, "FTP mode", BLACK);
+	y += 30;
+	if (net == FTPNET_CONNECTING) {
+		snprintf(s, sizeof(s), "Joining %s...", ssid);
+		txt_fit(8, y, FONT_TEXTL, s, SCREEN_W - 16, BLACK);
+	} else if (net < 0) {
+		const char *why = net == FTPNET_ERR_AUTH ? "wrong Wi-Fi password" :
+				  net == FTPNET_ERR_NONET ? "network not found" :
+				  net == FTPNET_ERR_INIT ? "Wi-Fi chip did not start" :
+				  net == FTPNET_ERR_LISTEN ? "cannot open port 21" : "could not join";
+		snprintf(s, sizeof(s), "Wi-Fi: %s", why);
+		txt_fit(8, y, FONT_TEXTL, s, SCREEN_W - 16, BLACK);
+		y += 20;
+		txt_fit(8, y, FONT_SMALLL, "Check " FTP_CONF " (ssid, password)", SCREEN_W - 16, BLACK);
+	} else {
+		snprintf(s, sizeof(s), "ftp://%s", ftpnet_ip());
+		txt(8, y, FONT_TITLEL, s, BLACK);
+		y += 22;
+		snprintf(s, sizeof(s), "User %s   password %s", user, pass);
+		txt_fit(8, y, FONT_TEXTL, s, SCREEN_W - 16, BLACK);
+		y += 18;
+		txt_fit(8, y, FONT_SMALLL, "Passive mode, port 21. The whole card is shared.", SCREEN_W - 16, BLACK);
+		y += 30;
+		snprintf(s, sizeof(s), "%s%s", st->connected ? (st->logged_in ? "Client logged in" : "Client connected")
+							  : "No client", st->busy ? "   transferring" : "");
+		txt_fit(8, y, FONT_TEXTL, s, SCREEN_W - 16, BLACK);
+		y += 20;
+		txt_fit(8, y, FONT_SMALLL, st->last, SCREEN_W - 16, BLACK);
+		y += 18;
+		snprintf(s, sizeof(s), "Received %lu files, %lu KB   sent %lu files, %lu KB", (unsigned long)st->files_in,
+			 (unsigned long)(st->bytes_in / 1024), (unsigned long)st->files_out,
+			 (unsigned long)(st->bytes_out / 1024));
+		txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
+	}
+	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 20, SCREEN_W, BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, "Esc: stop FTP (Wi-Fi off)", BLACK);
+	lcd_present(fb);
+}
+
+static void ftp_mode(void)
+{
+	char conf[512], ssid[64], wpass[64], user[64], pass[64];
+	uint32_t n, last = 0;
+	int net, code, state;
+
+	if (!card_ok) {
+		strcpy(status, "No SD card");
+		return;
+	}
+	if (store_read_into(FTP_CONF, (uint8_t *)conf, sizeof(conf) - 1, &n) != ZW_OK) {
+		strcpy(status, "FTP: no " FTP_CONF " at the top of the card");
+		return;
+	}
+	conf[n] = 0;
+	if (conf_get(conf, "ssid", ssid, sizeof(ssid)) || conf_get(conf, "password", wpass, sizeof(wpass)) ||
+	    conf_get(conf, "ftp_user", user, sizeof(user)) || conf_get(conf, "ftp_password", pass, sizeof(pass))) {
+		strcpy(status, "FTP: " FTP_CONF " needs ssid, password, ftp_user, ftp_password");
+		return;
+	}
+	stop_all();
+	if (settings_changed)
+		settings_save();
+	screen = S_LIST;
+	ftpnet_start(ssid, wpass, user, pass);
+	drain_keys();
+	for (;;) {
+		uint32_t t = now_ms();
+		net = ftpnet_poll();
+		while (kbd_read(&code, &state))
+			if (code == KC_ESC && state == KS_PRESSED)
+				goto out;
+		if (t - last >= 250) {
+			last = t;
+			draw_ftp(net, ssid, user, pass);
+		}
+		if (t - last_battery_ms >= 30000) {
+			last_battery_ms = t;
+			battery = kbd_battery();
+		}
+	}
+out:
+	strcpy(status, "Stopping FTP...");
+	draw();
+	ftpnet_stop();
+	/* files may have come or gone */
+	{
+		static char was[256];
+		int i;
+		snprintf(was, sizeof(was), "%s", nent ? ent[sel].name : "");
+		if (f_stat(dir, NULL) != FR_OK)
+			strcpy(dir, MUSIC_DIR);
+		load_dir();
+		for (i = 0; i < nent; ++i)
+			if (!strcmp(ent[i].name, was)) {
+				sel = i;
+				break;
+			}
+		if (sel >= top + LIST_N)
+			top = sel - LIST_N + 1;
+	}
+	strcpy(status, "FTP stopped");
 }
 
 static void loader_menu(void)
@@ -898,6 +1041,7 @@ static void key(int code)
 	case 'M': loader_menu(); return;		/* Shift+M */
 	case 'R': restart(); return;			/* Shift+R */
 	case 'O': power_off(); return;			/* Shift+O */
+	case 'F': ftp_mode(); return;			/* Shift+F */
 	}
 	if (screen == S_PLAY) {
 		key_play(code);
@@ -925,7 +1069,7 @@ static void key(int code)
 
 int main(void)
 {
-	uint32_t last_draw = 0, last_batt = 0;
+	uint32_t last_draw = 0;
 
 	lcd_init();
 	kbd_init();
@@ -943,7 +1087,7 @@ int main(void)
 		snprintf(status, sizeof(status), "Largest file that fits in RAM: %lu KB", (unsigned long)(big / 1024));
 	}
 	battery = kbd_battery();
-	last_batt = now_ms();
+	last_battery_ms = now_ms();
 	draw();
 
 	for (;;) {
@@ -956,8 +1100,8 @@ int main(void)
 				dirty = 1;
 			}
 		}
-		if (t - last_batt >= 30000) {
-			last_batt = t;
+		if (t - last_battery_ms >= 30000) {
+			last_battery_ms = t;
 			battery = kbd_battery();
 			dirty = 1;
 		}
