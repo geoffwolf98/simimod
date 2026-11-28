@@ -991,7 +991,7 @@ static int xm_progress(uint32_t done, int writing)
 static void xo_call(void)
 {
 	static const xmplay_io_t io = { xm_read, xm_seek, xm_tell };
-	xo_result = xmplay_open_cb(NULL, &io, audio_rate());
+	xo_result = xmplay_open_cb(&xm_fil, &io, audio_rate());	/* libxmp refuses a NULL handle */
 }
 
 static void __attribute__((noinline)) run_on_stack(void (*fn)(void), uint8_t *top)
