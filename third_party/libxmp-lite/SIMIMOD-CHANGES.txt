@@ -36,4 +36,13 @@ Changed for simimod (each place is marked "simimod"):
   exp2f/log2f (the FPU) instead of double pow/log; the output differs
   from libxmp's by a few units in 32768 at most.
 
+* src/mixer.c: samples outside memory (simimod: the PSRAM).  Hooks
+  libxmp_sample_external / libxmp_sample_fetch; a mix call on such a
+  sample goes through mix_external, which fetches what each piece will
+  read into a 4 KB window and puts the loop wraparound over it there
+  (init_sample_wraparound notes it instead of writing it).  Positions
+  are kept in the mixer's own fixed point, so the output is the same,
+  bit for bit, as with the samples in memory (checked on the same
+  modules, with the samples behind addresses nothing may read).
+
 Not included: win32.c, and everything outside the lite build.

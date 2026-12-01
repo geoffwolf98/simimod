@@ -12,7 +12,7 @@
 #define SM_AUDIO_H
 #include <stdint.h>
 
-#define AUDIO_FRAMES 512	/* stereo frames per DMA buffer */
+#define AUDIO_FRAMES 1024	/* stereo frames per DMA buffer (32 ms at 32 kHz) */
 
 /* fill `frames` stereo frames of interleaved signed 16-bit samples
  * (L, R, L, R ...).  Runs on core 1: no SD or screen work in here. */
@@ -22,6 +22,8 @@ typedef void (*audio_source_t)(void *ctx, int16_t *lr, int frames);
  * actually set by the DMA timer */
 uint32_t audio_init(uint32_t rate);
 uint32_t audio_rate(void);
+/* change it (nothing playing); returns the rate got */
+uint32_t audio_set_rate(uint32_t rate);
 
 /* change what plays (NULL: silence).  Safe from core 0. */
 void audio_set_source(audio_source_t fn, void *ctx);

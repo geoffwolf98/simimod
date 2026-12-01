@@ -31,6 +31,11 @@
 #include "modplay.h"
 #include "xmplay.h"
 #include "xmstore.h"
+#include "strmplay.h"
+#include "strmio.h"
+#include "psram.h"
+#include "psstore.h"
+#include "hardware/clocks.h"
 #include "sidplay.h"
 #include "md5.h"
 #include "songlen.h"
@@ -57,7 +62,7 @@ void zw_log(const char *fmt, ...) { (void)fmt; }
 
 /* ------------------------------------------------------------------ */
 
-enum { T_DIR, T_MOD, T_SID, T_MID, T_XM };
+enum { T_DIR, T_MOD, T_SID, T_MID, T_XM, T_STR };
 typedef struct entry {
 	char *name;		/* UTF-8, long name (heap) */
 	uint8_t type;
@@ -85,7 +90,7 @@ enum { S_LIST, S_PLAY };
 static int screen = S_LIST;
 static uint8_t *file_data;		/* the file playing (heap) */
 static int mod_in_flash;		/* the module playing is in flash */
-static int play_type;			/* T_MOD, T_SID, T_MID or T_XM */
+static int play_type;			/* T_MOD, T_SID, T_MID, T_XM or T_STR */
 uint32_t last_key_ms;		/* for the idle switch-off */
 static char font_note[64];		/* which SoundFont MIDI uses */
 extern const uint8_t basicfont[];
@@ -95,7 +100,7 @@ static char lens_note[48];		/* what the song length lookup found */
 static int playing = -1;		/* entry playing, -1 none */
 static int paused;
 
-static const char *type_tag[] = { "DIR", "MOD", "SID", "MID", "XM" };
+static const char *type_tag[] = { "DIR", "MOD", "SID", "MID", "XM", "WAV" };
 
 /* the list's tag: S3M, XM and IT share a type */
 static const char *tag_of(const entry_t *e)
@@ -104,10 +109,21 @@ static const char *tag_of(const entry_t *e)
 		const char *d = strrchr(e->name, '.');
 		return d && !strcasecmp(d, ".IT") ? "IT" : d && !strcasecmp(d, ".S3M") ? "S3M" : "XM";
 	}
+	if (e->type == T_STR) {
+		const char *d = strrchr(e->name, '.');
+		return d && !strcasecmp(d, ".MP3") ? "MP3" : d && !strcasecmp(d, ".FLAC") ? "FLAC" : "WAV";
+	}
 	return type_tag[e->type];
 }
 
-static int playable(int t) { return t == T_MOD || t == T_SID || t == T_MID || t == T_XM; }
+static int playable(int t) { return t == T_MOD || t == T_SID || t == T_MID || t == T_XM || t == T_STR; }
+
+/* the decoder for a T_STR entry */
+static int strm_kind(const char *name)
+{
+	const char *d = strrchr(name, '.');
+	return d && !strcasecmp(d, ".MP3") ? STRM_MP3 : d && !strcasecmp(d, ".FLAC") ? STRM_FLAC : STRM_WAV;
+}
 
 /* free heap: total and (roughly) the largest block, by trying */
 #include <malloc.h>
@@ -172,6 +188,10 @@ static int sid_limit_s = 600;	/* a SID without a known length ends at this (0 ne
 static char cfg_font[128];	/* soundfont=NAME (in /SIMIMOD); empty: the first .sf2 there */
 static int font_chosen;		/* the MIDI font has been looked for this session */
 static uint32_t settings_changed;	/* when, 0 if saved */
+static int autoplay;		/* moving the cursor plays the file it lands on */
+static int psram_ok;		/* the PSRAM answered and passed its check at boot */
+static int xm_in_psram;		/* the module playing has its samples there */
+static volatile uint32_t ps_bytes, ps_us;	/* PSRAM read while playing (core 1 counts) */
 
 static void settings_load(void)
 {
@@ -187,6 +207,8 @@ static void settings_load(void)
 			audio_set_volume(v);
 		else if (sscanf(p, "sid_limit=%d", &v) == 1 && (v == 0 || v == 300 || v == 600 || v == 1200))
 			sid_limit_s = v;
+		else if (sscanf(p, "autoplay=%d", &v) == 1)
+			autoplay = v != 0;
 		else if (sscanf(p, "mod_blend=%d", &v) == 1) {
 			modplay_set_blend(v);
 			xmplay_set_blend(v);
@@ -206,8 +228,9 @@ static void settings_load(void)
 void settings_save(void)
 {
 	char b[256];
-	int n = snprintf(b, sizeof(b), "volume=%d\nsid_limit=%d\nmod_blend=%d\n%s%s%s", audio_volume(), sid_limit_s,
-			 modplay_blend(), cfg_font[0] ? "soundfont=" : "", cfg_font, cfg_font[0] ? "\n" : "");
+	int n = snprintf(b, sizeof(b), "volume=%d\nsid_limit=%d\nmod_blend=%d\nautoplay=%d\n%s%s%s", audio_volume(),
+			 sid_limit_s, modplay_blend(), autoplay, cfg_font[0] ? "soundfont=" : "", cfg_font,
+			 cfg_font[0] ? "\n" : "");
 	store_write(CFG_PATH, b, (uint32_t)n);
 	settings_changed = 0;
 }
@@ -233,6 +256,8 @@ static int ext_type(const char *n)
 		return T_MID;
 	if (!strcasecmp(d, ".XM") || !strcasecmp(d, ".IT") || !strcasecmp(d, ".S3M"))
 		return T_XM;
+	if (!strcasecmp(d, ".WAV") || !strcasecmp(d, ".MP3") || !strcasecmp(d, ".FLAC"))
+		return T_STR;
 	return -1;
 }
 
@@ -305,10 +330,12 @@ void top_bar(void)
 	gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, 0, 0, SCREEN_W, TOP_H, BLACK);
 	txt(4, 13, FONT_SMALLL, "simimod " SM_VERSION, WHITE);
 	snprintf(s, sizeof(s), "/%s", dir);
-	txt_fit(100, 13, FONT_SMALLL, s, SCREEN_W - 150, WHITE);
+	txt_fit(100, 13, FONT_SMALLL, s, SCREEN_W - (autoplay ? 190 : 150), WHITE);
 	if (battery >= 0) {
-		snprintf(s, sizeof(s), "%d%%%s", battery & 0x7f, (battery & 0x80) ? "+" : "");
+		snprintf(s, sizeof(s), "%s%d%%%s", autoplay ? "AUTO  " : "", battery & 0x7f, (battery & 0x80) ? "+" : "");
 		txt_right(SCREEN_W - 4, 13, FONT_SMALLL, s, WHITE);
+	} else if (autoplay) {
+		txt_right(SCREEN_W - 4, 13, FONT_SMALLL, "AUTO", WHITE);
 	}
 }
 
@@ -387,7 +414,7 @@ static void draw_play_xm(void)
 	txt_fit(8, y, FONT_TITLEL, xi.title[0] ? xi.title : ent[playing].name, SCREEN_W - 16, BLACK);
 	y += 22;
 	snprintf(s, sizeof(s), "%s, %d channels%s   %s", tag_of(&ent[playing]), xi.channels,
-		 mod_in_flash ? ", samples in flash" : "", ent[playing].name);
+		 xm_in_psram ? ", samples in PSRAM" : mod_in_flash ? ", samples in flash" : "", ent[playing].name);
 	txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
 	y += 16;
 	txt_fit(8, y, FONT_SMALLL, xi.format, SCREEN_W - 16, BLACK);
@@ -400,7 +427,23 @@ static void draw_play_xm(void)
 	snprintf(s, sizeof(s), "Voices %d    Stereo blend %d%%  (S)", xi.voices, modplay_blend());
 	txt(8, y, FONT_SMALLL, s, BLACK);
 	y += 18;
-	txt(8, y, FONT_SMALLL, "At the end it goes on to the next file.", BLACK);
+	if (xm_in_psram) {	/* what the samples cost: read rate, and core 1's time waiting */
+		static uint32_t last_t, last_b, last_us, kbs, pc;
+		uint32_t t = now_ms();
+		if (t - last_t >= 1000) {
+			uint32_t b = ps_bytes, us = ps_us;
+			kbs = (b - last_b) / 1024 * 1000 / (t - last_t);
+			pc = (us - last_us) / 10 / (t - last_t);
+			last_t = t;
+			last_b = b;
+			last_us = us;
+		}
+		snprintf(s, sizeof(s), "PSRAM: %lu KB/s, core 1 waits %lu%% of the time", (unsigned long)kbs,
+			 (unsigned long)pc);
+		txt(8, y, FONT_SMALLL, s, BLACK);
+	} else {
+		txt(8, y, FONT_SMALLL, "At the end it goes on to the next file.", BLACK);
+	}
 
 	audio_panel(FOOT_Y);
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
@@ -490,8 +533,44 @@ static void draw_play_mid(void)
 	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  Esc list (keeps playing)", BLACK);
 }
 
+static void draw_play_str(void)
+{
+	char s[160];
+	strm_info_t si;
+	int y = TOP_H + 26;
+
+	strm_info(&si);
+	txt_fit(8, y, FONT_TITLEL, si.title[0] ? si.title : ent[playing].name, SCREEN_W - 16, BLACK);
+	y += 22;
+	if (si.artist[0]) {
+		txt_fit(8, y, FONT_TEXTL, si.artist, SCREEN_W - 16, BLACK);
+		y += 20;
+	}
+	txt_fit(8, y, FONT_SMALLL, ent[playing].name, SCREEN_W - 16, BLACK);
+	y += 16;
+	txt_fit(8, y, FONT_SMALLL, si.format, SCREEN_W - 16, BLACK);
+	y += 22;
+	time_line(y, si.played_ms, si.length_ms, si.length_ms != 0);
+	y += 46;
+	if (si.starved) {
+		snprintf(s, sizeof(s), "The card fell behind %lu times", (unsigned long)si.starved);
+		txt(8, y, FONT_SMALLL, s, BLACK);
+	}
+	y += 18;
+	txt(8, y, FONT_SMALLL, "At the end it goes on to the next file.", BLACK);
+
+	audio_panel(FOOT_Y);
+	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Space pause  Left/Right 10 s  Up/Down file", BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, "+/- volume  Esc list (keeps playing)", BLACK);
+}
+
 static void draw_play(void)
 {
+	if (play_type == T_STR) {
+		draw_play_str();
+		return;
+	}
 	if (play_type == T_SID)
 		draw_play_sid();
 	else if (play_type == T_MID)
@@ -502,6 +581,97 @@ static void draw_play(void)
 		draw_play_mod();
 }
 
+/* ---- F5: the keys for the screen it was pressed on ---- */
+
+static int help_on, help_top;
+
+typedef struct { const char *k, *d; } help_t;
+
+static const help_t help_list[] = {
+	{ "Up/Down", "move (PgUp/PgDn, Home/End: further)" },
+	{ "Enter", "open the folder, or play the file" },
+	{ "Esc, Bksp", "up a folder" },
+	{ "P", "the now-playing screen" },
+	{ "A", "auto play on/off: plays what the cursor stops on" },
+	{ "S", "search: type part of a name, Enter, Esc cancels" },
+	{ "N, Shift+N", "the next / previous match" },
+	{ "C", "the file's size and MD5" },
+	{ "E", "edit the .MOD (F5 there: its keys)" },
+	{ "Ctrl+N", "a new module" },
+	{ "1 2 3 4", "test tones: both, left, right, 440/660 Hz" },
+	{ "0, Space", "stop" },
+	{ "+ / -", "volume" },
+	{ "Shift+F", "FTP mode (Esc stops it)" },
+	{ "Shift+M", "the UF2 loader's menu" },
+	{ "Shift+R", "restart" },
+	{ "Shift+O", "switch off" },
+	{ "Shift+T", "test the 8 MB PSRAM (speed, all of it)" },
+	{ "F5", "this page" },
+};
+
+static const help_t help_play[] = {
+	{ "Space", "pause / go on" },
+	{ "Left/Right", "trackers: position back/on; others: 10 s" },
+	{ "Up/Down", "the previous / next file" },
+	{ ", . (PgUp/Dn)", "SID: the previous / next tune in the file" },
+	{ "S", "MOD, XM, IT, S3M: stereo blend (hard, 25%, mono)" },
+	{ "L", "SID with no known length: 5/10/20 min, never" },
+	{ "0", "stop" },
+	{ "Esc, Bksp", "the list (it keeps playing; >> marks it)" },
+	{ "+ / -", "volume" },
+	{ "Shift+F/M/R/O", "FTP, loader menu, restart, off" },
+	{ "F5", "this page" },
+};
+
+#define HELP_Y  (TOP_H + 30)
+#define HELP_LH 16
+#define HELP_N  ((SCREEN_H - 24 - HELP_Y) / HELP_LH)
+
+static void help_lines(const help_t **h, int *n)
+{
+	if (screen == S_PLAY && playing >= 0) {
+		*h = help_play;
+		*n = (int)ZW_COUNT(help_play);
+	} else {
+		*h = help_list;
+		*n = (int)ZW_COUNT(help_list);
+	}
+}
+
+static void draw_help_page(void)
+{
+	const help_t *h;
+	int n, i;
+	help_lines(&h, &n);
+	txt(8, TOP_H + 18, FONT_TEXTL, screen == S_PLAY && playing >= 0 ? "Keys: playing" : "Keys: the list", BLACK);
+	for (i = 0; i < HELP_N && help_top + i < n; ++i) {
+		int y = HELP_Y + 12 + i * HELP_LH;
+		txt_fit(8, y, FONT_SMALLL, h[help_top + i].k, 92, BLACK);
+		txt_fit(104, y, FONT_SMALLL, h[help_top + i].d, SCREEN_W - 112, BLACK);
+	}
+	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 20, SCREEN_W, BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, n > HELP_N ? "Up/Down more   any other key: back" : "Any key: back",
+	    BLACK);
+}
+
+static void key_help(int code)
+{
+	const help_t *h;
+	int n;
+	help_lines(&h, &n);
+	if (code == KC_UP || code == KC_PGUP) {
+		help_top -= code == KC_UP ? 1 : HELP_N;
+		if (help_top < 0)
+			help_top = 0;
+	} else if (code == KC_DOWN || code == KC_PGDN) {
+		help_top += code == KC_DOWN ? 1 : HELP_N;
+		if (help_top > n - HELP_N)
+			help_top = n > HELP_N ? n - HELP_N : 0;
+	} else {
+		help_on = 0;
+	}
+}
+
 void draw(void)
 {
 	char s[160];
@@ -510,6 +680,11 @@ void draw(void)
 	memset(fb, 0, sizeof(fb));
 	ov_clear();
 	top_bar();
+	if (help_on) {
+		draw_help_page();
+		lcd_present(fb);
+		return;
+	}
 	if (screen == S_PLAY && playing >= 0) {
 		draw_play();
 		lcd_present(fb);
@@ -522,7 +697,7 @@ void draw(void)
 	} else if (!nent) {
 		snprintf(s, sizeof(s), "Nothing to play in /%s", dir);
 		txt(8, y + 16, FONT_TEXTL, s, BLACK);
-		txt(8, y + 36, FONT_SMALLL, "Put .MOD .S3M .XM .IT .SID or .MID files there.", BLACK);
+		txt(8, y + 36, FONT_SMALLL, "Put .MOD .XM .IT .S3M .SID .MID .MP3 .FLAC .WAV there.", BLACK);
 	}
 	for (i = 0; i < LIST_N && top + i < nent; ++i) {
 		const entry_t *e = &ent[top + i];
@@ -549,8 +724,8 @@ void draw(void)
 
 	/* keys */
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
-	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  E edit  Ctrl+N new  C check  Shift+F/R/O/M", BLACK);
-	txt(4, SCREEN_H - 5, FONT_SMALLL, "Tones: 1 both  2 left  3 right  4 L440/R660  0 stop", BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  A auto  S search  N/Shift+N next/prev  E edit", BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, "Ctrl+N new  C check  1-4 tones  0 stop  Shift+F/R/O/M", BLACK);
 	lcd_present(fb);
 }
 
@@ -784,8 +959,11 @@ void stop_all(void)
 	sidplay_close();
 	midiplay_close();
 	xmplay_close();
+	xm_in_psram = 0;
+	strmio_close();
 	free(file_data);
 	file_data = NULL;
+	audio_set_rate(RATE);	/* back from a file's own rate */
 }
 
 static void start_tone(int key)
@@ -811,7 +989,7 @@ static void start_tone(int key)
 static audio_source_t play_source(void)
 {
 	return play_type == T_SID ? sidplay_render : play_type == T_MID ? midiplay_render :
-	       play_type == T_XM ? xmplay_render : modplay_render;
+	       play_type == T_XM ? xmplay_render : play_type == T_STR ? strm_render : modplay_render;
 }
 
 /* ---- the SoundFont for MIDI ---- */
@@ -820,6 +998,7 @@ static const uint8_t *font_data;
 static uint32_t font_len;
 
 static const char *copy_what = "the SoundFont";
+static int no_copy;	/* auto play: nothing is written to flash (it takes a while) */
 
 static int font_progress(uint32_t done, uint32_t total)
 {
@@ -881,6 +1060,11 @@ static const uint8_t *midi_font(uint32_t *len)
 		uint32_t l;
 		date = (uint32_t)fi.fdate << 16 | fi.ftime;
 		p = sfflash_find(name, (uint32_t)fi.fsize, date, &l);
+		if (!p && no_copy) {
+			font_chosen = 0;	/* copied when played with Enter */
+			*len = font_len;
+			return font_data;	/* the built-in one for now */
+		}
 		if (!p) {
 			copy_what = "the SoundFont";
 			p = sfflash_copy(path, name, (uint32_t)fi.fsize, date, font_progress, &l);
@@ -910,6 +1094,8 @@ static const uint8_t *mod_flash(const char *path, const entry_t *e, uint32_t *le
 		return NULL;
 	date = (uint32_t)fi.fdate << 16 | fi.ftime;
 	p = flashslot_find(FLASH_MODULE, path, (uint32_t)fi.fsize, date, len);
+	if (!p && no_copy)
+		return NULL;
 	if (!p) {
 		static char what[80];
 		snprintf(what, sizeof(what), "%s", e->name);
@@ -979,6 +1165,8 @@ static int xm_progress(uint32_t done, int writing)
 	while (kbd_read(&k, &st))
 		if (k == KC_ESC && st == KS_PRESSED)
 			stop = 1;
+	if (writing && no_copy)
+		stop = 1;	/* auto play: not the first time, Enter does that */
 	if (writing && t - last >= 300) {
 		last = t;
 		snprintf(status, sizeof(status), "Samples into flash: %lu KB (first time only; Esc stops)",
@@ -1009,6 +1197,57 @@ static void __attribute__((noinline)) run_on_stack(void (*fn)(void), uint8_t *to
 		: "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r12", "lr", "memory", "cc");
 }
 
+/* fn on a 12 KB stack from the heap; -1 if there is no room for it */
+static int on_big_stack(void (*fn)(void))
+{
+	uint8_t *st = malloc(XM_STACK);
+	if (!st)
+		return -1;
+	run_on_stack(fn, (uint8_t *)(((uintptr_t)st + XM_STACK) & ~(uintptr_t)7));
+	free(st);
+	return 0;
+}
+
+/* .WAV .MP3 .FLAC: opening and seeking also need more than 4 KB (dr_flac's
+ * open, dr_wav's seek) */
+static const char *so_path;
+static int so_type, so_r;
+static uint32_t so_ms;
+static void so_open(void) { so_r = strmio_open(so_path, so_type); }
+static void so_seek(void) { so_r = strmio_seek_ms(so_ms); }
+
+static int strm_start(const char *path, int type)
+{
+	so_path = path;
+	so_type = type;
+	if (on_big_stack(so_open))
+		return ZW_ENOMEM;
+	return so_r;
+}
+
+static int strm_seek_to(uint32_t ms)
+{
+	so_ms = ms;
+	if (on_big_stack(so_seek))
+		return -1;
+	return so_r;
+}
+
+/* XM/IT samples in PSRAM when it is there (psram_ok), else in flash */
+extern int (*libxmp_sample_external)(const void *p);
+extern void (*libxmp_sample_fetch)(const void *src, void *dst, int n);
+
+static int owns_either(const void *p) { return psstore_owns(p) || xmstore_owns(p); }
+
+static void ps_write(uint32_t a, const void *src, uint32_t n) { psram_write(a, src, n); }
+static void ps_read(uint32_t a, void *dst, uint32_t n)
+{
+	uint32_t t = time_us_32();
+	psram_read(a, dst, n);
+	ps_us += time_us_32() - t;
+	ps_bytes += n;
+}
+
 /* load the module at path; 0 ok */
 static int xm_open(const char *path)
 {
@@ -1025,6 +1264,33 @@ static int xm_open(const char *path)
 		f_close(&xm_fil);
 		return ZW_ENOMEM;
 	}
+	if (psram_ok) {	/* into PSRAM: quick, no flash written */
+		static ps_dev_t pd;
+		pd.write = ps_write;
+		pd.read = ps_read;
+		pd.size = PSRAM_SIZE;
+		pd.base = 0xa0000000u;	/* not memory: anything that reads it faults */
+		pd.keep_small = 16 * 1024;	/* drums and short loops: read the most */
+		pd.ram_budget = 64 * 1024;
+		psstore_begin(&pd);
+		libxmp_sample_owns = owns_either;
+		libxmp_sample_external = psstore_owns;
+		libxmp_sample_fetch = psstore_fetch;
+		libxmp_sample_store = psstore_put;
+		libxmp_stream_open = psstore_open;
+		libxmp_stream_write = psstore_write;
+		libxmp_stream_close = psstore_close;
+		run_on_stack(xo_call, (uint8_t *)(((uintptr_t)st + XM_STACK) & ~(uintptr_t)7));
+		libxmp_sample_store = NULL;
+		libxmp_stream_open = NULL;
+		r = xo_result;
+		xm_in_psram = r == ZW_OK;
+		free(st);
+		f_close(&xm_fil);
+		drain_keys();
+		return r;
+	}
+	xm_in_psram = 0;
 	memset(&d, 0, sizeof(d));
 	d.base = flashslot_area(FLASH_MODULE, &d.cap);
 	d.erase = xm_erase;
@@ -1033,7 +1299,7 @@ static int xm_open(const char *path)
 	if (!d.base)
 		d.cap = 0;	/* no spare flash: the samples stay in RAM */
 	xmstore_begin(&d);
-	libxmp_sample_owns = xmstore_owns;
+	libxmp_sample_owns = owns_either;
 	if (d.cap) {
 		libxmp_sample_store = xmstore_put;
 		libxmp_stream_open = xmstore_open;
@@ -1062,7 +1328,7 @@ static int play_entry(int i)
 	entry_t *e = &ent[i];
 	static char path[300];
 	uint32_t size, max = e->type == T_SID ? MAX_SID : e->type == T_MID ? MAX_MID :
-			     e->type == T_XM ? 0xffffffffu : MAX_MOD;
+			     e->type == T_XM || e->type == T_STR ? 0xffffffffu : MAX_MOD;	/* those two stream */
 	uint32_t fmax = flashslot_max(FLASH_MODULE);
 	int r;
 
@@ -1080,11 +1346,27 @@ static int play_entry(int i)
 	snprintf(status, sizeof(status), "Loading %s...", e->name);
 	draw();
 	snprintf(path, sizeof(path), "%s/%s", dir, e->name);
+	if (e->type == T_STR) {	/* .WAV .MP3 .FLAC: from the card as it plays */
+		r = strm_start(path, strm_kind(e->name));
+		if (r < 0) {
+			snprintf(status, sizeof(status), r == ZW_ENOMEM ? "%s: not enough memory" :
+				 r == ZW_EUNSUPPORTED ? "%s: over 48 kHz, not played" :
+				 r == ZW_ENOTFOUND ? "%s: cannot open" : "%s: not a file it can play", e->name);
+			return -1;
+		}
+		audio_set_rate(strm_rate());
+		play_type = T_STR;
+		playing = i;
+		status[0] = 0;
+		audio_set_source(strm_render, NULL);
+		return 0;
+	}
 	if (e->type == T_MOD && (e->size > FLASH_MOD_MIN || e->size > MAX_MOD) && fmax >= e->size) {
 		/* a big module: from spare flash (the last one is kept there) */
 		const uint8_t *fp = mod_flash(path, e, &size);
 		if (!fp) {
-			snprintf(status, sizeof(status), "%s: could not put it in flash", e->name);
+			snprintf(status, sizeof(status), no_copy ? "%s: Enter to play (copies it into flash first)" :
+				 "%s: could not put it in flash", e->name);
 			return -1;
 		}
 		r = modplay_open((uint8_t *)fp, size, audio_rate());
@@ -1109,14 +1391,15 @@ static int play_entry(int i)
 				snprintf(status, sizeof(status), "%s: not enough memory (%lu KB free)", e->name,
 					 (unsigned long)(fr / 1024));
 			else if (r == ZW_ECANCEL)
-				snprintf(status, sizeof(status), "%s: stopped (or the flash write failed)", e->name);
+				snprintf(status, sizeof(status), no_copy ? "%s: Enter to play (its samples go into flash first)" :
+					 "%s: stopped (or the flash write failed)", e->name);
 			else if (r == ZW_ENOTFOUND)
 				snprintf(status, sizeof(status), "%s: cannot open", e->name);
 			else
 				snprintf(status, sizeof(status), "%s: not a module it can play", e->name);
 			return -1;
 		}
-		mod_in_flash = xmstore_used() > 0;
+		mod_in_flash = !xm_in_psram && xmstore_used() > 0;
 		play_type = T_XM;
 		playing = i;
 		status[0] = 0;
@@ -1289,6 +1572,15 @@ static void move_position(int step)
 		xmplay_info(&xi);
 		audio_set_source(NULL, NULL);
 		xmplay_set_position(xi.seq_pos + step);
+	} else if (play_type == T_STR) {
+		strm_info_t si;
+		uint32_t to;
+		strm_info(&si);
+		to = step < 0 ? (si.played_ms > 10000 ? si.played_ms - 10000 : 0) : si.played_ms + 10000;
+		if (si.length_ms && to >= si.length_ms)
+			to = si.length_ms > 1000 ? si.length_ms - 1000 : 0;
+		audio_set_source(NULL, NULL);
+		strm_seek_to(to);
 	} else {
 		modplay_info_t mi;
 		modplay_info(&mi);
@@ -1471,8 +1763,411 @@ static void key_play(int code)
 	}
 }
 
+/* ---- Shift+T: the PSRAM's speed, and a check of all 8 MB ---- */
+
+static char pt_line[15][80];
+static int pt_n;
+
+static void pt_add(const char *s)
+{
+	if (pt_n < (int)ZW_COUNT(pt_line))
+		snprintf(pt_line[pt_n++], sizeof(pt_line[0]), "%s", s);
+}
+
+static void pt_draw(const char *foot)
+{
+	int i;
+	memset(fb, 0, sizeof(fb));
+	ov_clear();
+	top_bar();
+	txt(8, TOP_H + 18, FONT_TEXTL, "PSRAM test", BLACK);
+	for (i = 0; i < pt_n; ++i)
+		txt_fit(8, TOP_H + 40 + i * 15, FONT_SMALLL, pt_line[i], SCREEN_W - 16, BLACK);
+	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 20, SCREEN_W, BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, foot, BLACK);
+	lcd_present(fb);
+}
+
+/* a word for each address: what is read back must be what was written there */
+static inline uint32_t pt_word(uint32_t a, uint32_t salt)
+{
+	uint32_t x = a * 2654435761u ^ salt;
+	x ^= x >> 15;
+	x *= 0x2c1b3c6du;
+	x ^= x >> 12;
+	return x;
+}
+
+static void pt_fill(uint32_t *b, uint32_t addr, uint32_t salt)
+{
+	int i;
+	for (i = 0; i < 1024; ++i)
+		b[i] = pt_word(addr + (uint32_t)i * 4, salt);
+}
+
+static int pt_esc(void)
+{
+	int k, st, stop = 0;
+	while (kbd_read(&k, &st))
+		if (k == KC_ESC && st == KS_PRESSED)
+			stop = 1;
+	return stop;
+}
+
+/* 64 KB at addr through the present timing: words wrong (0 good); us taken */
+static uint32_t pt_check(uint32_t *w, uint32_t *r, uint32_t addr, uint32_t salt, uint32_t *us)
+{
+	uint32_t a, bad = 0, t0 = time_us_32();
+	for (a = addr; a < addr + 65536; a += 4096) {
+		int k;
+		psram_read(a, r, 4096);
+		pt_fill(w, a, salt);
+		for (k = 0; k < 1024; ++k)
+			bad += r[k] != w[k];
+	}
+	if (us)
+		*us = time_us_32() - t0;
+	return bad;
+}
+
+static uint32_t pt_write(uint32_t *w, uint32_t addr, uint32_t salt)
+{
+	uint32_t a, t0 = time_us_32();
+	for (a = addr; a < addr + 65536; a += 4096) {
+		pt_fill(w, a, salt);
+		psram_write(a, w, 4096);
+	}
+	return time_us_32() - t0;
+}
+
+/* the card: the biggest file here, read in big pieces, then small ones */
+static void sd_speed(uint32_t *buf4k)
+{
+	static FIL f;
+	static char path[300];
+	char s[96];
+	int i, big = -1;
+	uint32_t t0, n = 0, sz;
+	uint8_t *b;
+	for (i = 0; i < nent; ++i)
+		if (ent[i].type != T_DIR && (big < 0 || ent[i].size > ent[big].size))
+			big = i;
+	if (big < 0 || ent[big].size < 65536) {
+		pt_add("SD: no file of 64 KB or more here to time");
+		return;
+	}
+	snprintf(path, sizeof(path), "%s/%s", dir, ent[big].name);
+	b = malloc(32768);
+	if (!b || f_open(&f, path, FA_READ) != FR_OK) {
+		free(b);
+		pt_add("SD: could not read it");
+		return;
+	}
+	pt_draw("Timing the card...");
+	sz = ent[big].size < 1048576 ? ent[big].size : 1048576;
+	t0 = time_us_32();
+	while (n < sz) {
+		UINT got = 0;
+		if (f_read(&f, b, 32768, &got) != FR_OK || !got)
+			break;
+		n += got;
+	}
+	t0 = time_us_32() - t0;
+	{
+		uint32_t t1 = time_us_32(), x = 12345;
+		for (i = 0; i < 64; ++i) {	/* 512 bytes at places all over it */
+			UINT got;
+			x = x * 1103515245u + 12345u;
+			f_lseek(&f, (FSIZE_t)((x >> 8) % (ent[big].size - 512)));
+			f_read(&f, buf4k, 512, &got);
+		}
+		t1 = time_us_32() - t1;
+		snprintf(s, sizeof(s), "SD: %lu KB/s in 32 KB reads, %lu.%lu ms a 512 byte read", 
+			 (unsigned long)((uint64_t)n * 1000000 / 1024 / (t0 ? t0 : 1)),
+			 (unsigned long)(t1 / 64 / 1000), (unsigned long)(t1 / 64 / 100 % 10));
+		pt_add(s);
+	}
+	f_close(&f);
+	free(b);
+}
+
+/* PSRAM reads checked for 5 s while a tone plays (interrupts, core 1 busy) */
+static void psram_stress(uint32_t *w, uint32_t *r)
+{
+	char s[96];
+	uint32_t bad = 0, bytes = 0, t0;
+	int k;
+	start_tone('4');
+	t0 = time_us_32();
+	while (time_us_32() - t0 < 5000000) {
+		for (k = 0; k < 4; ++k) {
+			bad += pt_check(w, r, (uint32_t)k * 65536, 0x1234, NULL);
+			bytes += 65536;
+		}
+		if (pt_esc())
+			break;
+	}
+	t0 = time_us_32() - t0;
+	start_tone(0);
+	status[0] = 0;
+	snprintf(s, sizeof(s), "With sound playing: %lu MB read in %lu s, %s", (unsigned long)(bytes >> 20),
+		 (unsigned long)(t0 / 1000000), bad ? "ERRORS" : "no errors");
+	if (bad) {
+		char e[24];
+		snprintf(e, sizeof(e), " (%lu words)", (unsigned long)bad);
+		strncat(s, e, sizeof(s) - strlen(s) - 1);
+	}
+	pt_add(s);
+}
+
+static int psram_best_p, psram_best_s, psram_best_pads;	/* what the test found; p 0: safe only */
+
+static void psram_test(void)
+{
+	uint32_t *w = malloc(4096), *r = malloc(4096);
+	uint8_t id[8];
+	char s[96];
+	int pads, p, q, stop = 0, wbad = 0;
+	int best_p = 0, best_s = 0, best_pads = 0, best_run = 0;
+
+	{	/* memory, before anything is stopped */
+		extern char __flash_binary_end;
+		uint32_t fr, big, ps_used = psstore_used(), ps_ram = psstore_in_ram(), was_ps = xm_in_psram;
+		heap_free(&fr, &big);
+		pt_n = 0;
+		snprintf(s, sizeof(s), "RAM: %lu KB free, largest %lu KB%s", (unsigned long)(fr / 1024),
+			 (unsigned long)(big / 1024), playing >= 0 ? " (while playing)" : "");
+		pt_add(s);
+		snprintf(s, sizeof(s), "Flash: firmware %lu KB, module area %lu KB, SoundFont %lu KB",
+			 (unsigned long)(((uintptr_t)&__flash_binary_end - XIP_BASE) / 1024),
+			 (unsigned long)(flashslot_max(FLASH_MODULE) / 1024), (unsigned long)(flashslot_max(FLASH_FONT) / 1024));
+		pt_add(s);
+		if (was_ps)
+			snprintf(s, sizeof(s), "PSRAM: %s at boot; the XM/IT: %lu KB there, %lu KB in RAM", psram_state(),
+				 (unsigned long)(ps_used / 1024), (unsigned long)(ps_ram / 1024));
+		else
+			snprintf(s, sizeof(s), "PSRAM: %s at boot", psram_state());
+		pt_add(s);
+	}
+	stop_all();
+	sd_speed(r);
+	if (!w || !r || psram_init()) {
+		pt_add(!w || !r ? "Not enough memory" : "No PIO room for it");
+		goto show;
+	}
+	psram_id(id);
+	snprintf(s, sizeof(s), "ID %02X %02X %02X %02X %02X %02X %02X %02X%s", id[0], id[1], id[2], id[3], id[4],
+		 id[5], id[6], id[7], id[0] == 0x0d ? "  (AP Memory)" : id[0] == 0xff || id[0] == 0 ? "  (no answer?)" : "");
+	pt_add(s);
+	/* the reference: 256 KB written and checked the safe way */
+	pt_draw("Testing...");
+	psram_pads(0);
+	psram_safe();
+	for (q = 0; q < 4; ++q)
+		pt_write(w, (uint32_t)q * 65536, 0x1234);
+	for (q = 0; q < 4; ++q)
+		if (pt_check(w, r, (uint32_t)q * 65536, 0x1234, NULL)) {
+			pt_add("Even the safe 18.7 MHz fails now: not used");
+			goto show;
+		}
+	/* writing at 75 MHz, checked the safe way */
+	psram_tuned(5, 3);
+	pt_write(w, 0x100000, 0x7777);
+	psram_safe();
+	wbad = pt_check(w, r, 0x100000, 0x7777, NULL) != 0;
+	pt_add(wbad ? "Writes at 75 MHz: ERRORS" : "Writes at 75 MHz: OK");
+	pt_add("Reads: MHz[one mark for each clock after the fall, 3 on]");
+	for (pads = 0; pads < 2; ++pads) {
+		int n = 0;
+		psram_pads(pads);
+		n = snprintf(s, sizeof(s), "%s", pads ? "fast pins:  " : "normal pins:");
+		for (p = 4; p <= 7; ++p) {
+			int run = 0, longest = 0, end = 0;
+			uint32_t mhz10 = clock_get_hz(clk_sys) / 100000 / (uint32_t)p;
+			n += snprintf(s + n, sizeof(s) - (size_t)n, " %lu[", (unsigned long)(mhz10 / 10));
+			for (q = 3; q < p; ++q) {
+				uint32_t bad = 0;
+				int k;
+				psram_tuned(p, q);
+				for (k = 0; k < 4 && !bad; ++k)
+					bad = pt_check(w, r, (uint32_t)k * 65536, 0x1234, NULL);
+				n += snprintf(s + n, sizeof(s) - (size_t)n, "%c", bad ? 'x' : 'o');
+				run = bad ? 0 : run + 1;
+				if (run > longest) {
+					longest = run;
+					end = q;
+				}
+			}
+			n += snprintf(s + n, sizeof(s) - (size_t)n, "]");
+			/* the fastest with two or more in a row; the middle of them */
+			if (!wbad && longest >= 2 && (!best_p || p < best_p || (p == best_p && longest > best_run))) {
+				best_p = p;
+				best_s = end - (longest - 1) / 2;
+				best_pads = pads;
+				best_run = longest;
+			}
+		}
+		pt_add(s);
+	}
+	psram_best_p = best_p;
+	psram_best_s = best_s;
+	psram_best_pads = best_pads;
+	if (!best_p) {
+		pt_add("No faster timing with room either side: 18.7 MHz");
+		psram_pads(0);
+		psram_safe();
+	} else {
+		psram_pads(best_pads);
+		psram_tuned(best_p, best_s);
+		{
+			uint32_t us;
+			pt_check(w, r, 0, 0x1234, &us);
+			snprintf(s, sizeof(s), "Chosen: %lu MHz, read %d clocks after the fall, %s pins: %lu KB/s",
+				 (unsigned long)(psram_sck_hz() / 1000000), best_s, best_pads ? "fast" : "normal",
+				 (unsigned long)(65536ull * 1000000 / 1024 / us));
+			pt_add(s);
+		}
+	}
+	psram_stress(w, r);
+	{	/* all of it, so a smaller chip (addresses repeating) shows too */
+		uint32_t a, bad = 0, first = 0, t0 = time_us_32(), salt = time_us_32();
+		for (a = 0; a < PSRAM_SIZE && !stop; a += 4096) {
+			pt_fill(w, a, salt);
+			psram_write(a, w, 4096);
+			if (!(a & 0x3ffff)) {
+				snprintf(s, sizeof(s), "Writing all 8 MB... %lu KB  (Esc stops)", (unsigned long)(a / 1024));
+				pt_draw(s);
+				stop = pt_esc();
+			}
+		}
+		for (a = 0; a < PSRAM_SIZE && !stop; a += 4096) {
+			int k;
+			psram_read(a, r, 4096);
+			pt_fill(w, a, salt);
+			for (k = 0; k < 1024; ++k)
+				if (r[k] != w[k]) {
+					if (!bad)
+						first = a + (uint32_t)k * 4;
+					bad++;
+				}
+			if (!(a & 0x3ffff)) {
+				snprintf(s, sizeof(s), "Reading it back... %lu KB  (Esc stops)", (unsigned long)(a / 1024));
+				pt_draw(s);
+				stop = pt_esc();
+			}
+		}
+		if (stop)
+			snprintf(s, sizeof(s), "All 8 MB: stopped");
+		else if (bad)
+			snprintf(s, sizeof(s), "All 8 MB: %lu words bad, the first at %06lX", (unsigned long)bad,
+				 (unsigned long)first);
+		else
+			snprintf(s, sizeof(s), "All 8 MB at %lu MHz: OK, %lu s", (unsigned long)(psram_sck_hz() / 1000000),
+				 (unsigned long)((time_us_32() - t0) / 1000000));
+		pt_add(s);
+	}
+show:
+	free(w);
+	free(r);
+	drain_keys();
+	pt_draw("Any key: back");
+	for (;;) {
+		int k, st;
+		if (kbd_read(&k, &st) && st == KS_PRESSED)
+			break;
+		sleep_ms(20);
+	}
+	last_key_ms = now_ms();
+}
+
+/* ---- search, in the list ---- */
+
+static int searching;		/* the search line is open */
+static char search[48];		/* what it looks for */
+static uint32_t cursor_ms;	/* when the cursor last moved (auto play), 0 none */
+#define AUTO_MS 500
+
+static int has_text(const char *name, const char *q)
+{
+	size_t n = strlen(q), i;
+	if (!n)
+		return 0;
+	for (i = 0; name[i]; ++i)
+		if (!strncasecmp(name + i, q, n))
+			return 1;
+	return 0;
+}
+
+/* the next (step 1) or previous (-1) match from sel, wrapping round;
+ * from tells whether sel itself counts */
+static void find_match(int step, int from)
+{
+	int k, i, n = 0, at = 0, found = -1;
+	if (!search[0] || !nent) {
+		strcpy(status, "Nothing to search for: S, type, Enter");
+		return;
+	}
+	for (k = 0; k < nent; ++k) {
+		i = (sel + (from ? 0 : step) + step * k + nent * 2) % nent;
+		if (has_text(ent[i].name, search)) {
+			found = i;
+			break;
+		}
+	}
+	if (found < 0) {
+		snprintf(status, sizeof(status), "\"%s\": not found", search);
+		return;
+	}
+	for (k = 0; k < nent; ++k)
+		if (has_text(ent[k].name, search)) {
+			n++;
+			if (k == found)
+				at = n;
+		}
+	sel = found;
+	cursor_ms = now_ms() | 1;
+	snprintf(status, sizeof(status), "\"%s\": match %d of %d  (N next, Shift+N back)", search, at, n);
+}
+
+static void key_search(int code)
+{
+	size_t n = strlen(search);
+	if (code == KC_ESC) {
+		searching = 0;
+		status[0] = 0;
+		return;
+	}
+	if (code == KC_ENTER) {
+		searching = 0;
+		find_match(1, 1);
+		return;
+	}
+	if (code == KC_BS) {
+		if (n)
+			search[n - 1] = 0;
+	} else if (code >= 32 && code < 127 && n + 1 < sizeof(search)) {
+		search[n] = (char)code;
+		search[n + 1] = 0;
+	}
+	snprintf(status, sizeof(status), "Search: %s_   (Enter find, Esc cancel)", search);
+}
+
 static void key(int code)
 {
+	int was = sel;
+	if (help_on) {
+		key_help(code);
+		return;
+	}
+	if (searching && screen == S_LIST) {	/* letters are the search's, not keys */
+		key_search(code);
+		goto moved;
+	}
+	if (code == KC_F5) {
+		help_on = 1;
+		help_top = 0;
+		return;
+	}
 	/* both screens */
 	switch (code) {
 	case '+': case '=': audio_set_volume(audio_volume() + 1); settings_touch(); return;
@@ -1505,15 +2200,33 @@ static void key(int code)
 			ctrl_down = 0;	/* its release went to the editor */
 		}
 		break;
-	case 'n': case 'N':	/* Ctrl+N: a new module */
+	case 'n': case 'N':	/* Ctrl+N: a new module; N, Shift+N: the next, previous match */
 		if (ctrl_down) {
 			edit_run(NULL);
 			ctrl_down = 0;
+		} else {
+			find_match(code == 'N' ? -1 : 1, 0);
 		}
 		break;
 	case '0': case ' ': start_tone(0); break;
 	case '1': case '2': case '3': case '4': start_tone(code); break;
+	case 'T':	/* Shift+T: the PSRAM test */
+		psram_test();
+		break;
+	case 'a': case 'A':	/* auto play on / off */
+		autoplay = !autoplay;
+		strcpy(status, autoplay ? "Auto play on: what the cursor stops on plays" : "Auto play off");
+		settings_touch();
+		break;
+	case 's': case 'S':
+		searching = 1;
+		search[0] = 0;
+		strcpy(status, "Search: _   (Enter find, Esc cancel)");
+		break;
 	}
+moved:
+	if (sel != was)
+		cursor_ms = now_ms() | 1;
 	if (sel < top)
 		top = sel;
 	if (sel >= top + LIST_N)
@@ -1535,6 +2248,7 @@ int main(void)
 		f_mkdir(MUSIC_DIR);	/* made the first time (already there: nothing happens) */
 	}
 	settings_load();
+	psram_ok = psram_boot() == 0;	/* the 8 MB on the mainboard, if it answers */
 	load_dir();
 	{
 		uint32_t fr, big;
@@ -1593,6 +2307,10 @@ int main(void)
 				xmplay_info_t xi;
 				xmplay_info(&xi);
 				ended = xi.ended;
+			} else if (play_type == T_STR) {
+				strm_info_t si;
+				strm_info(&si);
+				ended = si.ended;
 			} else {
 				modplay_info_t mi;
 				modplay_info(&mi);
@@ -1636,6 +2354,24 @@ int main(void)
 			status[0] = 0;
 			dirty = 1;
 		}
+		/* the card into the stream's ring (also while paused: it just fills) */
+		if (playing >= 0 && play_type == T_STR)
+			strmio_feed();
+		/* auto play: the file the cursor stopped on */
+		if (autoplay && cursor_ms && screen == S_LIST && (int32_t)(t - cursor_ms) >= AUTO_MS) {
+			cursor_ms = 0;
+			if (nent && sel != playing) {
+				if (playable(ent[sel].type)) {
+					no_copy = 1;
+					play_entry(sel);
+					no_copy = 0;
+				} else if (playing >= 0) {
+					stop_all();
+					status[0] = 0;
+				}
+				dirty = 1;
+			}
+		}
 		/* settings: saved 3 s after the last change */
 		if (settings_changed && (int32_t)(t - settings_changed) >= 3000 && card_ok)
 			settings_save();
@@ -1646,6 +2382,6 @@ int main(void)
 			draw();
 			last_draw = t;
 		}
-		sleep_ms(10);
+		sleep_ms(playing >= 0 && play_type == T_STR ? 2 : 10);
 	}
 }

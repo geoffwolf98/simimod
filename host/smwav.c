@@ -19,6 +19,8 @@
 #include "midiplay.h"
 #include "xmplay.h"
 #include "xmstore.h"
+#include "psstore.h"
+#include <sys/mman.h>
 
 extern void *(*libxmp_sample_store)(const void *, int);
 extern int (*libxmp_sample_owns)(const void *);
@@ -26,6 +28,13 @@ extern void *(*libxmp_stream_open)(int len);
 extern int (*libxmp_stream_write)(const void *p, int len);
 extern int (*libxmp_stream_close)(void);
 static uint8_t *arena;
+extern int (*libxmp_sample_external)(const void *p);
+extern void (*libxmp_sample_fetch)(const void *src, void *dst, int n);
+/* a fake PSRAM: its pointers are a reserved range nothing may touch */
+static uint8_t *ps_mem;
+static void ps_w(uint32_t a, const void *s, uint32_t n) { memcpy(ps_mem + a, s, n); }
+static unsigned long long ps_bytes, ps_calls;
+static void ps_r(uint32_t a, void *d, uint32_t n) { memcpy(d, ps_mem + a, n); ps_bytes += n; ps_calls++; }
 static int fake_erase(uint32_t off) { memset(arena + off, 0xff, XMS_SECTOR); return 0; }
 static int fake_program(uint32_t off, const uint8_t *b)
 {
@@ -92,7 +101,26 @@ int main(int argc, char **argv)
 			static const xmplay_io_t io = { cb_read, cb_seek, cb_tell };
 			xf = fopen(argv[1], "rb");
 			xmstore_begin(&d);
-			if (!getenv("SM_NOSTORE")) {
+			if (getenv("SM_PSRAM")) {	/* as the PicoCalc with its PSRAM */
+				static ps_dev_t pd;
+				if (!ps_mem) {
+					ps_mem = malloc(8u << 20);
+					pd.base = (uintptr_t)mmap(NULL, 8u << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+					pd.size = 8u << 20;
+					pd.write = ps_w;
+					pd.read = ps_r;
+					pd.keep_small = getenv("SM_KEEP") ? (uint32_t)atoi(getenv("SM_KEEP")) : 0;
+					pd.ram_budget = 96 * 1024;
+				}
+				psstore_begin(&pd);
+				libxmp_sample_store = psstore_put;
+				libxmp_stream_open = psstore_open;
+				libxmp_stream_write = psstore_write;
+				libxmp_stream_close = psstore_close;
+				libxmp_sample_owns = psstore_owns;
+				libxmp_sample_external = psstore_owns;
+				libxmp_sample_fetch = psstore_fetch;
+			} else if (!getenv("SM_NOSTORE")) {
 				libxmp_sample_store = xmstore_put;
 				libxmp_stream_open = xmstore_open;
 				libxmp_stream_write = xmstore_write;
@@ -104,8 +132,12 @@ int main(int argc, char **argv)
 			if (xmstore_end())
 				r = -99;
 			fclose(xf);
-			printf("load %d: %d, %lu KB of samples in the store, %lu KB written\n", pass + 1, r,
-			       (unsigned long)(xmstore_used() / 1024), (unsigned long)(xmstore_written() / 1024));
+			if (getenv("SM_PSRAM"))
+				printf("load %d: %d, %lu KB of samples in PSRAM, %lu KB kept in RAM\n", pass + 1, r,
+				       (unsigned long)(psstore_used() / 1024), (unsigned long)(psstore_in_ram() / 1024));
+			else
+				printf("load %d: %d, %lu KB of samples in the store, %lu KB written\n", pass + 1, r,
+				       (unsigned long)(xmstore_used() / 1024), (unsigned long)(xmstore_written() / 1024));
 			if (r < 0) {
 				fprintf(stderr, "%s: cannot play (%d)\n", argv[1], r);
 				return 1;
@@ -193,6 +225,9 @@ int main(int argc, char **argv)
 		if (secs ? frames >= secs * rate : mi.ended)
 			break;
 	}
+	if (ps_calls)
+		printf("PSRAM: %llu KB read in %llu fetches: %llu KB/s, %llu fetches/s\n", ps_bytes / 1024, ps_calls,
+		       ps_bytes / 1024 * rate / (frames ? frames : 1), ps_calls * rate / (frames ? frames : 1));
 	fseek(f, 4, SEEK_SET); wr32(f, 36 + frames * 4);
 	fseek(f, 40, SEEK_SET); wr32(f, frames * 4);
 	fclose(f);

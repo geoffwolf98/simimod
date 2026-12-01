@@ -57,7 +57,23 @@ struct loop_data
 	int epilogue_num;
 	uint8 prologue[LOOP_PROLOGUE * 2 /* 16-bit */ * 2 /* stereo */];
 	uint8 epilogue[LOOP_EPILOGUE * 2 /* 16-bit */ * 2 /* stereo */];
+	int ext;	/* simimod: the sample is outside memory; prologue and
+			 * epilogue then hold what the loop puts there instead */
 };
+
+/* simimod: samples outside memory (the PicoCalc's PSRAM).  external says
+ * whether a sample pointer is one of those; fetch copies n bytes from
+ * such a pointer (which may be before the sample's start) into memory.
+ * The mixer brings what each mix call will read into a window first. */
+int (*libxmp_sample_external)(const void *p);
+void (*libxmp_sample_fetch)(const void *src, void *dst, int n);
+#define EXT_WIN 4096	/* bytes */
+static uint8 ext_win[EXT_WIN + 64];
+
+static int is_ext(const void *p)
+{
+	return libxmp_sample_external != NULL && p != NULL && libxmp_sample_external(p);
+}
 
 /* See mix_all.h for a full explanation of these flags. */
 #define FLAG_16_BITS	0x01
@@ -253,6 +269,25 @@ static void init_sample_wraparound(struct mixer_data *s, struct loop_data *ld,
 
 	bidir = vi->flags & VOICE_BIDIR;
 
+	ld->ext = is_ext(ld->sptr);
+	if (ld->ext) {	/* simimod: note what would be written, write nothing */
+		int sz = ld->_16bit ? 2 : 1, n = prologue_num > epilogue_num ? prologue_num : epilogue_num;
+		uint8 a[8 * 2], b[8 * 2];	/* start[0..n-1], end[-n..-1] */
+		libxmp_sample_fetch((const uint8 *)ld->sptr + ld->start * sz, a, n * sz);
+		libxmp_sample_fetch((const uint8 *)ld->sptr + (ld->end - n) * sz, b, n * sz);
+#define EL(arr, k) (ld->_16bit ? ((uint16 *)(arr))[k] : ((uint8 *)(arr))[k])
+#define SETEL(arr, k, v) do { if (ld->_16bit) ((uint16 *)(arr))[k] = (uint16)(v); else ((uint8 *)(arr))[k] = (uint8)(v); } while (0)
+		for (i = 0; i < prologue_num; i++) {	/* start[i - P] */
+			int j = i - prologue_num;
+			SETEL(ld->prologue, i, bidir ? EL(a, -1 - j) : EL(b, n + j));
+		}
+		for (i = 0; i < epilogue_num; i++)	/* end[i] */
+			SETEL(ld->epilogue, i, bidir ? EL(b, n - 1 - i) : EL(a, i));
+#undef EL
+#undef SETEL
+		return;
+	}
+
 	if (ld->_16bit) {
 		uint16 *start = (uint16 *)ld->sptr + ld->start;
 		uint16 *end = (uint16 *)ld->sptr + ld->end;
@@ -294,7 +329,7 @@ static void reset_sample_wraparound(struct loop_data *ld)
 	int prologue_num = ld->prologue_num;
 	int epilogue_num = ld->epilogue_num;
 
-	if (!ld->active)
+	if (!ld->active || ld->ext)
 		return;
 
 	if (ld->_16bit) {
@@ -471,6 +506,73 @@ static void libxmp_mixer_prepare(struct context_data *ctx)
 /* Fill the output buffer calling one of the handlers. The buffer contains
  * sound for one tick (a PAL frame or 1/50s for standard vblank-timed mods)
  */
+/* simimod: a mix call on a sample outside memory, in pieces that each fit
+ * the window: the part of the sample a piece reads is fetched, the loop's
+ * prologue and epilogue put over it, and the mixer pointed at it.  The
+ * position of each piece is worked out in the mixer's own fixed point, so
+ * the result is the same as one call on the sample in memory. */
+SIMIMOD_RAM static void mix_external(struct mixer_voice *vi, struct xmp_sample *xxs, struct loop_data *ld,
+			 MIXER_FP mix_fn, int32 *buf, int count, int vl, int vr, int step, int ramp,
+			 int delta_l, int delta_r, int interp)
+{
+	void *sptr0 = vi->sptr;
+	double pos0 = vi->pos;
+	int ovl = vi->old_vl, ovr = vi->old_vr;
+	int chn = (xxs->flg & XMP_SAMPLE_STEREO) ? 2 : 1;
+	int sz = (xxs->flg & XMP_SAMPLE_16BIT) ? 2 : 1, bpf = sz * chn;
+	int win_frames = EXT_WIN / bpf;
+	int ramped = count - ramp;		/* samples the call ramps */
+	int pre = interp == XMP_INTERP_SPLINE ? 1 : 0, post = interp == XMP_INTERP_SPLINE ? 2 : 1;
+	int64 p0 = ((int64)(int)pos0 << SMIX_SHIFT) + (int)((1 << SMIX_SHIFT) * (pos0 - (int)pos0));
+	int64 astep = step < 0 ? -(int64)step : step;
+	int done = 0;
+
+	while (done < count) {
+		int c = count - done, lo, hi, k;
+		int64 ps, pe;
+		/* frames this piece reads: about c * step, and the neighbours */
+		if (((astep * c) >> SMIX_SHIFT) + pre + post + 3 > win_frames)
+			c = (int)(((int64)(win_frames - pre - post - 3) << SMIX_SHIFT) / (astep ? astep : 1));
+		if (c < 1)
+			c = 1;
+		ps = p0 + (int64)step * done;
+		pe = ps + (int64)step * (c - 1);
+		lo = (int)((ps < pe ? ps : pe) >> SMIX_SHIFT) - pre - 1;
+		hi = (int)((ps > pe ? ps : pe) >> SMIX_SHIFT) + post + 1;
+		if (hi - lo + 1 > win_frames)
+			hi = lo + win_frames - 1;
+		libxmp_sample_fetch((const uint8 *)sptr0 + (long)lo * bpf, ext_win, (hi - lo + 1) * bpf);
+		if (ld != NULL && ld->active && ld->ext) {	/* the loop's wraparound */
+			int e0 = lo * chn, e1 = (hi + 1) * chn;	/* elements in the window */
+			for (k = 0; k < ld->prologue_num; k++) {
+				int e = ld->start - ld->prologue_num + k;
+				if (ld->first_loop)
+					break;
+				if (e >= e0 && e < e1)
+					memcpy(ext_win + (e - e0) * sz, ld->prologue + k * sz, sz);
+			}
+			for (k = 0; k < ld->epilogue_num; k++) {
+				int e = ld->end + k;
+				if (e >= e0 && e < e1)
+					memcpy(ext_win + (e - e0) * sz, ld->epilogue + k * sz, sz);
+			}
+		}
+		vi->sptr = ext_win - (long)lo * bpf;
+		vi->pos = (double)ps / (1 << SMIX_SHIFT);
+		k = done < ramped ? done : ramped;	/* ramp steps already taken */
+		vi->old_vl = ovl + k * delta_l;
+		vi->old_vr = ovr + k * delta_r;
+		k = ramped - done;			/* still to ramp, in this piece */
+		k = k < 0 ? 0 : k > c ? c : k;
+		mix_fn(vi, buf + done * 2, c, vl, vr, step, c - k, delta_l, delta_r);
+		done += c;
+	}
+	vi->sptr = sptr0;
+	vi->pos = pos0;
+	vi->old_vl = ovl;
+	vi->old_vr = ovr;
+}
+
 SIMIMOD_RAM void libxmp_mixer_softmixer(struct context_data *ctx)
 {
 	struct player_data *p = &ctx->p;
@@ -681,7 +783,10 @@ SIMIMOD_RAM void libxmp_mixer_softmixer(struct context_data *ctx)
 						rsize = samples;
 					}
 
-					if (mix_fn != NULL) {
+					if (mix_fn != NULL && is_ext(vi->sptr) && (~s->format & XMP_FORMAT_MONO)) {
+						mix_external(vi, xxs, &loop_data, mix_fn, buf_pos, samples, vol_l >> 8, vol_r >> 8,
+							     step_dir * (1 << SMIX_SHIFT), rsize, delta_l, delta_r, s->interp);
+					} else if (mix_fn != NULL) {
 						mix_fn(vi, buf_pos, samples,
 							vol_l >> 8, vol_r >> 8, step_dir * (1 << SMIX_SHIFT), rsize, delta_l, delta_r);
 					}

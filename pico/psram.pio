@@ -1,0 +1,31 @@
+; simimod - the PicoCalc's 8 MB PSRAM, SPI mode 0 through PIO
+; Licence: 0BSD (see COPYING).
+;
+; Side-set pins: bit 0 CS (GP20), bit 1 SCK (GP21); out pin MOSI (GP2),
+; in pin MISO (GP3).  Each transfer: a byte with the number of bits to
+; send, a byte with the number of bits to receive (0 none), then the
+; bytes to send, MSB first (8-bit FIFO writes, autopull at 8).  What
+; comes back is pushed a byte at a time (autopush at 8).  CS goes low
+; for the transfer and high after it.
+;
+; This one reads each bit as SCK rises, which works up to 18.7 MHz on
+; the PicoCalc; psram.c builds faster ones at run time with the timing
+; found by the test (Shift+T).
+
+.program psram_spi
+.side_set 2
+.wrap_target
+begin:
+    out x, 8            side 0b01   ; bits to send
+    out y, 8            side 0b01   ; bits to receive
+    jmp x-- wr          side 0b01
+wr:
+    out pins, 1         side 0b00   ; data out with SCK low
+    jmp x-- wr          side 0b10   ; SCK high: the chip takes it
+    jmp !y begin        side 0b00
+    jmp y-- rd          side 0b00
+rd:
+    in pins, 1          side 0b10   ; SCK high: the bit the chip put out on the fall
+    jmp y-- rd          side 0b00
+.wrap
+

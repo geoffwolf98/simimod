@@ -197,6 +197,38 @@ uint32_t audio_init(uint32_t rate)
 
 uint32_t audio_rate(void) { return rate_set; }
 
+/* a new sample rate, with nothing playing; the last few are remembered
+ * (finding the fraction takes a moment) */
+uint32_t audio_set_rate(uint32_t rate)
+{
+	static struct { uint32_t want, clk; uint16_t x, y; } memo[4];
+	static int next;
+	uint32_t clk = clock_get_hz(clk_sys);
+	uint16_t x = 0, y = 0;
+	int i;
+	if (!rate_set || !rate)
+		return rate_set;
+	for (i = 0; i < 4; ++i)
+		if (memo[i].want == rate && memo[i].clk == clk) {
+			x = memo[i].x;
+			y = memo[i].y;
+		}
+	if (!x) {
+		timer_fraction(clk, rate, &x, &y);
+		memo[next].want = rate;
+		memo[next].clk = clk;
+		memo[next].x = x;
+		memo[next].y = y;
+		next = (next + 1) & 3;
+	}
+	tim_x = x;
+	tim_y = y;
+	if (!held)
+		dma_timer_set_fraction(dtimer, x, y);
+	rate_set = (uint32_t)((uint64_t)clk * x / y);
+	return rate_set;
+}
+
 void audio_set_source(audio_source_t fn, void *ctx)
 {
 	src_t *s = cur == &slot[0] ? &slot[1] : &slot[0];

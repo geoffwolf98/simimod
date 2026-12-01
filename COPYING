@@ -51,12 +51,20 @@ Where simimod changed a file, the change is described at its top.
   Changed: samples played from where they are (flash), fixed point
   sample position, single precision filter (see the top of tsf.h).
 
+* dr_mp3 0.7.5, dr_flac 0.13.5, dr_wav 0.14.7 (third_party/dr_libs)
+  David Reid, https://github.com/mackron/dr_libs
+  Public domain (Unlicense) or MIT-0, his choice of either:
+  third_party/dr_libs/LICENSE
+  dr_mp3 is based on minimp3 by lieff, https://github.com/lieff/minimp3,
+  CC0 1.0 (public domain).
+  Changed: dr_wav's 4096-byte stack buffers are 1024 bytes (DRWAV_SM_TMP).
+
 * libxmp-lite 4.7.4 (third_party/libxmp-lite)
   Claudio Matsuoka, Hipolito Carraro Jr and the libxmp authors,
   https://github.com/libxmp/libxmp
   MIT licence: third_party/libxmp-lite/LICENSE
   Changed: smaller mixing buffers, identical tracks shared, samples
-  kept in flash (see
+  kept in flash or PSRAM (see
   third_party/libxmp-lite/SIMIMOD-CHANGES.txt).
 
 * FatFs R0.16 (third_party/fatfs)

@@ -1,14 +1,63 @@
 # simimod
 
 A music player for the ClockworkPi PicoCalc with a Raspberry Pi Pico 2
-or 2 W: tracker modules (.MOD, .S3M, .XM, .IT), C64 SID tunes (.SID)
-and MIDI files (.MID) from the SD card. Its screen, keyboard and SD card code comes
+or 2 W: tracker modules (.MOD, .S3M, .XM, .IT), C64 SID tunes (.SID),
+MIDI files (.MID) and recordings (.MP3, .FLAC, .WAV) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.9.2 (28 Nov 2026).
+Version 0.11.0 (1 Dec 2026).
 
 ## Changes
 
+* 0.11.0: XM, IT and S3M samples go into the 8 MB PSRAM when it is
+  there: loading writes no flash and takes no first-time wait, and up
+  to 8 MB of samples fit. Samples up to 16 KB (drums, short loops) stay
+  in RAM while 64 KB lasts. libxmp's mixer fetches what each mix reads
+  into a 4 KB window (by DMA); the output is the same, bit for bit, as
+  with the samples in memory (checked on 155 modules). The play screen
+  shows the PSRAM's read rate and core 1's time waiting for it. At boot
+  the PSRAM is set to the timing the test found (fast pins, 30 MHz),
+  checked, else 18.7 MHz, else not used (then flash, as before). Reads
+  go by DMA; writes keep interrupts off for each short command. Shift+T
+  now also shows RAM free, the flash areas, the PSRAM's state, the
+  card's read speed, and 5 s of PSRAM reads checked while a tone plays.
+* 0.10.6: the PSRAM test sweeps the read timing: for 37.5, 30, 25 and
+  21 MHz, every point from 3 clocks after SCK falls to just before the
+  next fall, with the pins at normal and at fast edges. It shows the
+  grid, picks the fastest with room either side, and checks all 8 MB
+  with that. The read loops are built at run time.
+* 0.10.5: the PSRAM test adds a full-clock way: writes at 75 MHz and
+  reads at 37.5 MHz, each bit read 20 ns after SCK falls (0.10.4 showed
+  the data good from somewhere between 13 and 20 ns, and reading at the
+  next fall failed now and then).
+* 0.10.4: the PSRAM test checks writing and reading apart, and reads
+  three ways at each speed: as SCK rises (0.10.3, which only worked at
+  18.7 MHz), or as it falls, with or without the pin's input
+  synchronizer. The full 8 MB check uses the fastest that worked.
+* 0.10.3: Shift+T tests the PicoCalc's 8 MB PSRAM (on the mainboard,
+  not in the address space: CS GP20, SCK GP21, MOSI GP2, MISO GP3,
+  through PIO): its ID, read and write speed at four clock speeds
+  (64 KB each), then all 8 MB written and read back at the fastest
+  that worked. Nothing uses it yet: the numbers decide what is worth
+  putting there.
+* 0.10.2: F5 shows the keys for the screen you are on (the list or
+  playing; the editor's F5 is its own); Up/Down scroll, any other key
+  goes back.
+* 0.10.1: .MP3, .FLAC and .WAV of any size (0.10.0 still applied the
+  .MOD size limit, so files over 448 KB said "too big").
+* 0.10.0: .MP3, .FLAC and .WAV (dr_mp3, dr_flac, dr_wav). They play
+  from the card as they go (core 0 keeps a 64 KB buffer topped up,
+  core 1 decodes), at the file's own rate up to 48 kHz: MP3 (MPEG 1, 2
+  and 2.5 layer III, CBR and VBR, ID3 title and artist), FLAC (16 and
+  24 bit, its title and artist), WAV (8, 16, 24 and 32 bit, float,
+  A-law, u-law, MS and IMA ADPCM). Left/Right moves 10 seconds. Auto
+  play (A, kept in the settings): the file the cursor stops on starts
+  playing; files that need writing into flash first wait for Enter. Search
+  (S): type part of a name, Enter jumps to it; N and Shift+N go to the
+  next and previous match.
+* 0.9.3: sound buffers twice as long (32 ms each): libxmp mixes a
+  whole tick at a time, so on a busy module one buffer could get more
+  than a buffer's worth of work and click, even at 60% on average.
 * 0.9.2: XM and IT use less of core 1, for modules with many channels
   (clicks on a 40-channel IT): libxmp's mixing loops and simimod's
   sound refill run from RAM instead of flash (which also holds the
@@ -124,7 +173,7 @@ Version 0.9.2 (28 Nov 2026).
 
 ## On the PicoCalc
 
-1. Put .MOD, .S3M, .XM, .IT, .SID and .MID files in a folder `SIMIMOD` in the top of
+1. Put .MOD, .S3M, .XM, .IT, .SID, .MID, .MP3, .FLAC and .WAV files in a folder `SIMIMOD` in the top of
    the SD card (FAT32 or exFAT; folders inside it and long names are
    fine). simimod makes the folder if it is not there.
 2. Copy `simimod-VERSION.uf2` into the card's `pico2-apps` folder and
@@ -139,6 +188,10 @@ Keys:
 | Enter | open a folder, or play the file |
 | Esc or Backspace | up a folder |
 | P | back to the now-playing screen |
+| F5 | the keys for this screen (also while playing) |
+| A | auto play on / off: the file the cursor stops on plays |
+| S | search: type part of a name, Enter jumps to the first match, Esc cancels |
+| N / Shift+N | the next / previous match |
 | C | the file's size and MD5 (compare with `md5sum` on a PC) |
 | E | edit the module (see "The editor") |
 | Ctrl+N | a new module |
@@ -151,13 +204,14 @@ Keys:
 | Shift+F | FTP mode (Esc stops it) |
 | Shift+R | restart simimod |
 | Shift+O | switch off |
+| Shift+T | test the 8 MB PSRAM: speed, and all of it written and read back |
 
 On the now-playing screen:
 
 | Key | Does |
 |---|---|
 | Space | pause / go on |
-| Left / Right | MOD: previous / next position in the song; SID and MIDI: 10 seconds back / on |
+| Left / Right | MOD, XM, IT, S3M: previous / next position in the song; SID, MIDI, MP3, FLAC, WAV: 10 seconds back / on |
 | , and . (or PgUp / PgDn) | SID: previous / next tune in the file |
 | Up / Down | previous / next file in the folder |
 | S | MOD: stereo blend: hard (Amiga) left/right, soft (25%), mono |
@@ -304,7 +358,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.9.2.uf2
+    cp build-pico/simimod.uf2 simimod-0.11.0.uf2
 
 PC test (any Linux with gcc):
 
@@ -312,6 +366,7 @@ PC test (any Linux with gcc):
     host/smwav SONG.MOD out.wav          # whole song, 32 kHz
     host/smwav SONG.MOD out.wav 32000 30 # first 30 s
     host/smwav SONG.XM out.wav           # .XM, .IT or .S3M (libxmp)
+    host/strmtest SONG.MP3 out.wav       # .MP3, .FLAC, .WAV (make strmtest)
     host/smwav TUNE.SID out.wav 32000 60 2  # 60 s of subtune 2
     host/smwav SONG.MID out.wav 32000 0 FONT.sf2   # 0: to the end
 
@@ -332,6 +387,11 @@ PC test (any Linux with gcc):
 * `fonts/`: the built-in fonts (from PicoWikiGuide).
 * `third_party/micromod/`: Martin Cameron's micromod (BSD licence, see
   its `LICENCE.txt`), with a small addition for the position shown.
+* `third_party/dr_libs/`: dr_mp3, dr_flac and dr_wav by David Reid
+  (public domain or MIT-0, see its `LICENSE`); dr_mp3 is based on
+  minimp3 by lieff (CC0). `src/drlibs.c` builds them, `src/strmplay.c`
+  plays through them, `pico/strmio.c` feeds them from the card. Changed:
+  dr_wav's 4 KB stack buffers are 1 KB.
 * `third_party/libxmp-lite/`: libxmp-lite 4.7.4 by Claudio Matsuoka,
   Hipolito Carraro Jr and the libxmp authors (MIT, see its `LICENSE`),
   for .S3M, .XM and .IT; the changes are in its `SIMIMOD-CHANGES.txt`.
@@ -355,12 +415,17 @@ PC test (any Linux with gcc):
 1. Play through subfolders.
 2. Editor: samples from other modules or WAV files, more channels,
    undo.
+3. ZIP browsing (Deflate), with a chip format such as SAP or VGM.
+4. Big MODs and SoundFonts in PSRAM too (the same windows).
 
 ## Credits
 
 simimod is built on other people's work, with thanks:
 
 * **micromod** by Martin Cameron plays .MOD modules and drives the editor (BSD licence).
+* **dr_mp3, dr_flac, dr_wav** by David Reid play .MP3, .FLAC and .WAV
+  (public domain or MIT-0); dr_mp3 is based on **minimp3** by lieff
+  (CC0).
 * **libxmp** (libxmp-lite) by Claudio Matsuoka, Hipolito Carraro Jr
   and the libxmp authors plays .S3M, .XM and .IT (MIT licence).
 * **cSID-light** by Hermit (Mihály Horváth), through possan's csid-mod,
