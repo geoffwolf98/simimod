@@ -5,10 +5,17 @@ or 2 W: tracker modules (.MOD, .S3M, .XM, .IT), C64 SID tunes (.SID),
 MIDI files (.MID) and recordings (.MP3, .FLAC, .WAV) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.11.0 (1 Dec 2026).
+Version 0.11.2 (1 Dec 2026).
 
 ## Changes
 
+* 0.11.2: .MODs over 300 KB play through libxmp with their samples in
+  PSRAM (when it passed its check at boot), not copied into flash first:
+  no wait, no flash wear, any size. Smaller ones and the editor stay on
+  micromod; without the PSRAM, big ones go to flash as before.
+* 0.11.1: Shift+T's PSRAM check while the sound runs no longer beeps
+  (its tone is at no volume: the same work for core 1); the SoundFont
+  area has a line of its own.
 * 0.11.0: XM, IT and S3M samples go into the 8 MB PSRAM when it is
   there: loading writes no flash and takes no first-time wait, and up
   to 8 MB of samples fit. Samples up to 16 KB (drums, short loops) stay
@@ -358,7 +365,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.11.0.uf2
+    cp build-pico/simimod.uf2 simimod-0.11.2.uf2
 
 PC test (any Linux with gcc):
 
@@ -416,7 +423,7 @@ PC test (any Linux with gcc):
 2. Editor: samples from other modules or WAV files, more channels,
    undo.
 3. ZIP browsing (Deflate), with a chip format such as SAP or VGM.
-4. Big MODs and SoundFonts in PSRAM too (the same windows).
+4. SoundFonts in PSRAM too (windows in TinySoundFont's mixer).
 
 ## Credits
 

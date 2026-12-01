@@ -1336,7 +1336,9 @@ static int play_entry(int i)
 	mod_in_flash = 0;
 	if (e->type == T_DIR)
 		return -1;
-	if (e->type == T_MOD && fmax > max)
+	if (e->type == T_MOD && psram_ok)
+		max = 0xffffffffu;	/* big ones play through libxmp, samples in PSRAM */
+	else if (e->type == T_MOD && fmax > max)
 		max = fmax;	/* big ones play from flash */
 	if (e->size > max) {
 		snprintf(status, sizeof(status), "%s: too big (%lu KB, %lu KB at most)", e->name,
@@ -1359,6 +1361,25 @@ static int play_entry(int i)
 		playing = i;
 		status[0] = 0;
 		audio_set_source(strm_render, NULL);
+		return 0;
+	}
+	if (e->type == T_MOD && (e->size > FLASH_MOD_MIN || e->size > MAX_MOD) && psram_ok) {
+		/* a big .MOD: libxmp plays it, its samples in PSRAM (no flash
+		 * written); micromod keeps the small ones and the editor */
+		r = xm_open(path);
+		if (r < 0) {
+			uint32_t fr, big;
+			xmplay_close();
+			heap_free(&fr, &big);
+			snprintf(status, sizeof(status), r == ZW_ENOMEM ? "%s: not enough memory (%lu KB free)" :
+				 "%s: not a module it can play", e->name, (unsigned long)(fr / 1024));
+			return -1;
+		}
+		mod_in_flash = 0;
+		play_type = T_XM;
+		playing = i;
+		status[0] = 0;
+		audio_set_source(xmplay_render, NULL);
 		return 0;
 	}
 	if (e->type == T_MOD && (e->size > FLASH_MOD_MIN || e->size > MAX_MOD) && fmax >= e->size) {
@@ -1891,13 +1912,17 @@ static void sd_speed(uint32_t *buf4k)
 	free(b);
 }
 
-/* PSRAM reads checked for 5 s while a tone plays (interrupts, core 1 busy) */
+/* PSRAM reads checked for 5 s while the sound runs (interrupts, core 1
+ * busy): a tone at no volume, so it makes the work but no beep */
 static void psram_stress(uint32_t *w, uint32_t *r)
 {
 	char s[96];
 	uint32_t bad = 0, bytes = 0, t0;
 	int k;
-	start_tone('4');
+	stop_all();
+	memset(&tone, 0, sizeof(tone));
+	tone_set(&tone, audio_rate(), 440, 660, 0);
+	audio_set_source(tone_render, &tone);
 	t0 = time_us_32();
 	while (time_us_32() - t0 < 5000000) {
 		for (k = 0; k < 4; ++k) {
@@ -1908,8 +1933,7 @@ static void psram_stress(uint32_t *w, uint32_t *r)
 			break;
 	}
 	t0 = time_us_32() - t0;
-	start_tone(0);
-	status[0] = 0;
+	audio_set_source(NULL, NULL);
 	snprintf(s, sizeof(s), "With sound playing: %lu MB read in %lu s, %s", (unsigned long)(bytes >> 20),
 		 (unsigned long)(t0 / 1000000), bad ? "ERRORS" : "no errors");
 	if (bad) {
@@ -1938,9 +1962,11 @@ static void psram_test(void)
 		snprintf(s, sizeof(s), "RAM: %lu KB free, largest %lu KB%s", (unsigned long)(fr / 1024),
 			 (unsigned long)(big / 1024), playing >= 0 ? " (while playing)" : "");
 		pt_add(s);
-		snprintf(s, sizeof(s), "Flash: firmware %lu KB, module area %lu KB, SoundFont %lu KB",
+		snprintf(s, sizeof(s), "Flash: firmware %lu KB, module area %lu KB",
 			 (unsigned long)(((uintptr_t)&__flash_binary_end - XIP_BASE) / 1024),
-			 (unsigned long)(flashslot_max(FLASH_MODULE) / 1024), (unsigned long)(flashslot_max(FLASH_FONT) / 1024));
+			 (unsigned long)(flashslot_max(FLASH_MODULE) / 1024));
+		pt_add(s);
+		snprintf(s, sizeof(s), "       SoundFont area %lu KB", (unsigned long)(flashslot_max(FLASH_FONT) / 1024));
 		pt_add(s);
 		if (was_ps)
 			snprintf(s, sizeof(s), "PSRAM: %s at boot; the XM/IT: %lu KB there, %lu KB in RAM", psram_state(),
