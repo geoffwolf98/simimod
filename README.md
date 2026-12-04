@@ -5,10 +5,16 @@ or 2 W: tracker modules (.MOD, .S3M, .XM, .IT), C64 SID tunes (.SID),
 MIDI files (.MID) and recordings (.MP3, .FLAC, .WAV) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.11.2 (1 Dec 2026).
+Version 0.12.0 (4 Dec 2026).
 
 ## Changes
 
+* 0.12.0: cover art on the play screen for .MP3, .FLAC and .WAV: the
+  JPEG in an MP3's ID3v2 tag (APIC) or a FLAC's PICTURE block (the
+  front cover if there are several), else cover.jpg, folder.jpg,
+  front.jpg or album.jpg in the same folder. Decoded with TJpgDec,
+  scaled to fit 112 by 112 keeping its shape, dithered to the screen's
+  colour picture format. PNG and progressive JPEG are not shown.
 * 0.11.2: .MODs over 300 KB play through libxmp with their samples in
   PSRAM (when it passed its check at boot), not copied into flash first:
   no wait, no flash wear, any size. Smaller ones and the editor stay on
@@ -365,7 +371,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.11.2.uf2
+    cp build-pico/simimod.uf2 simimod-0.12.0.uf2
 
 PC test (any Linux with gcc):
 
@@ -394,6 +400,9 @@ PC test (any Linux with gcc):
 * `fonts/`: the built-in fonts (from PicoWikiGuide).
 * `third_party/micromod/`: Martin Cameron's micromod (BSD licence, see
   its `LICENCE.txt`), with a small addition for the position shown.
+* `third_party/tjpgd/`: TJpgDec R0.03 by ChaN (free software, no
+  restriction on use: see its `LICENSE`), for cover art; `src/cover.c`
+  finds the picture and draws it.
 * `third_party/dr_libs/`: dr_mp3, dr_flac and dr_wav by David Reid
   (public domain or MIT-0, see its `LICENSE`); dr_mp3 is based on
   minimp3 by lieff (CC0). `src/drlibs.c` builds them, `src/strmplay.c`
@@ -430,6 +439,8 @@ PC test (any Linux with gcc):
 simimod is built on other people's work, with thanks:
 
 * **micromod** by Martin Cameron plays .MOD modules and drives the editor (BSD licence).
+* **TJpgDec** by ChaN decodes cover art (free software, no
+  restriction on use).
 * **dr_mp3, dr_flac, dr_wav** by David Reid play .MP3, .FLAC and .WAV
   (public domain or MIT-0); dr_mp3 is based on **minimp3** by lieff
   (CC0).

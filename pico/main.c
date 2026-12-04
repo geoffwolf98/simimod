@@ -33,6 +33,7 @@
 #include "xmstore.h"
 #include "strmplay.h"
 #include "strmio.h"
+#include "cover.h"
 #include "psram.h"
 #include "psstore.h"
 #include "hardware/clocks.h"
@@ -192,6 +193,11 @@ static int autoplay;		/* moving the cursor plays the file it lands on */
 static int psram_ok;		/* the PSRAM answered and passed its check at boot */
 static int xm_in_psram;		/* the module playing has its samples there */
 static volatile uint32_t ps_bytes, ps_us;	/* PSRAM read while playing (core 1 counts) */
+#define COVER_BOX 112
+static uint8_t cover_px[COVER_BOX * COVER_BOX];	/* RGB332, for the overlay */
+static int cover_ok, cover_w, cover_h;
+static uint32_t cover_gen;
+static const char *cover_from;
 
 static void settings_load(void)
 {
@@ -539,17 +545,26 @@ static void draw_play_str(void)
 	strm_info_t si;
 	int y = TOP_H + 26;
 
+	int tw = SCREEN_W - 16;	/* text width: less beside a cover */
+
 	strm_info(&si);
-	txt_fit(8, y, FONT_TITLEL, si.title[0] ? si.title : ent[playing].name, SCREEN_W - 16, BLACK);
+	if (cover_ok) {	/* top right, centred in its box */
+		ov_add(SCREEN_W - 8 - COVER_BOX + (COVER_BOX - cover_w) / 2, TOP_H + 8 + (COVER_BOX - cover_h) / 2,
+		       cover_w, cover_h, cover_px, cover_gen);
+		tw -= COVER_BOX + 8;
+	}
+	txt_fit(8, y, FONT_TITLEL, si.title[0] ? si.title : ent[playing].name, tw, BLACK);
 	y += 22;
 	if (si.artist[0]) {
-		txt_fit(8, y, FONT_TEXTL, si.artist, SCREEN_W - 16, BLACK);
+		txt_fit(8, y, FONT_TEXTL, si.artist, tw, BLACK);
 		y += 20;
 	}
-	txt_fit(8, y, FONT_SMALLL, ent[playing].name, SCREEN_W - 16, BLACK);
+	txt_fit(8, y, FONT_SMALLL, ent[playing].name, tw, BLACK);
 	y += 16;
-	txt_fit(8, y, FONT_SMALLL, si.format, SCREEN_W - 16, BLACK);
+	txt_fit(8, y, FONT_SMALLL, si.format, tw, BLACK);
 	y += 22;
+	if (cover_ok && y < TOP_H + 8 + COVER_BOX + 20)
+		y = TOP_H + 8 + COVER_BOX + 20;	/* the time line below the cover */
 	time_line(y, si.played_ms, si.length_ms, si.length_ms != 0);
 	y += 46;
 	if (si.starved) {
@@ -960,6 +975,7 @@ void stop_all(void)
 	midiplay_close();
 	xmplay_close();
 	xm_in_psram = 0;
+	cover_ok = 0;
 	strmio_close();
 	free(file_data);
 	file_data = NULL;
@@ -1322,6 +1338,28 @@ static int xm_open(const char *path)
 	return r;
 }
 
+/* ---- cover art for recordings: TJpgDec reading the card ---- */
+
+static FIL cv_fil;
+static int cv_open(void *c, const char *p) { (void)c; return f_open(&cv_fil, p, FA_READ) == FR_OK ? 0 : -1; }
+static size_t cv_read(void *c, void *d, size_t n)
+{
+	UINT got = 0;
+	(void)c;
+	return f_read(&cv_fil, d, (UINT)n, &got) == FR_OK ? got : 0;
+}
+static int cv_seek(void *c, uint32_t off) { (void)c; return f_lseek(&cv_fil, off) == FR_OK ? 0 : -1; }
+static void cv_close(void *c) { (void)c; f_close(&cv_fil); }
+
+static void load_cover(const char *path, const char *name)
+{
+	static const cover_io_t io = { cv_open, cv_read, cv_seek, cv_close, NULL };
+	const char *d = strrchr(name, '.');
+	int kind = d && !strcasecmp(d, ".MP3") ? COVER_MP3 : d && !strcasecmp(d, ".FLAC") ? COVER_FLAC : COVER_OTHER;
+	cover_ok = !cover_load(&io, path, dir, kind, COVER_BOX, cover_px, &cover_w, &cover_h, &cover_from);
+	cover_gen++;
+}
+
 /* load and play entry i (a .MOD or .SID); 0 ok */
 static int play_entry(int i)
 {
@@ -1357,6 +1395,7 @@ static int play_entry(int i)
 			return -1;
 		}
 		audio_set_rate(strm_rate());
+		load_cover(path, e->name);
 		play_type = T_STR;
 		playing = i;
 		status[0] = 0;

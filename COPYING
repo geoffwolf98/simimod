@@ -51,6 +51,15 @@ Where simimod changed a file, the change is described at its top.
   Changed: samples played from where they are (flash), fixed point
   sample position, single precision filter (see the top of tsf.h).
 
+* TJpgDec R0.03 (third_party/tjpgd)
+  (C) ChaN, 2021, http://elm-chan.org/fsw/tjpgd/00index.html
+  "No restriction on use. You can use, modify and redistribute it for
+  personal, non-profit or commercial products UNDER YOUR RESPONSIBILITY.
+  Redistributions of source code must retain the above copyright
+  notice.": third_party/tjpgd/LICENSE
+  Via Bodmer's TJpg_Decoder (adds a byte-swap field). Changed:
+  tjpgdcnf.h, JD_FORMAT 0.
+
 * dr_mp3 0.7.5, dr_flac 0.13.5, dr_wav 0.14.7 (third_party/dr_libs)
   David Reid, https://github.com/mackron/dr_libs
   Public domain (Unlicense) or MIT-0, his choice of either:

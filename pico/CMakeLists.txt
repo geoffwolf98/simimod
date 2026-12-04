@@ -16,7 +16,7 @@ set(CMAKE_C_STANDARD 11)
 pico_sdk_init()
 
 set(TOP ${CMAKE_CURRENT_LIST_DIR}/..)
-include_directories(${TOP}/src ${TOP}/fonts ${TOP}/third_party/micromod ${TOP}/third_party/csid ${TOP}/third_party/fatfs ${TOP}/third_party/tsf ${TOP}/third_party/libxmp-lite/include ${TOP}/third_party/dr_libs ${CMAKE_CURRENT_LIST_DIR})
+include_directories(${TOP}/src ${TOP}/fonts ${TOP}/third_party/micromod ${TOP}/third_party/csid ${TOP}/third_party/fatfs ${TOP}/third_party/tsf ${TOP}/third_party/libxmp-lite/include ${TOP}/third_party/dr_libs ${TOP}/third_party/tjpgd ${CMAKE_CURRENT_LIST_DIR})
 
 # libxmp-lite (S3M, XM, IT): the lite-*.c files each include one source
 file(GLOB XMP_SRC ${TOP}/third_party/libxmp-lite/src/lite/lite-*.c)
@@ -32,7 +32,7 @@ add_executable(simimod
 	${TOP}/src/sidplay.c ${TOP}/third_party/csid/csid.c ${TOP}/src/md5.c ${TOP}/src/songlen.c
 	${TOP}/src/font.c ${TOP}/src/inflate.c ${TOP}/src/gfx.c
 	${TOP}/src/xmplay.c ${TOP}/src/xmstore.c ${TOP}/src/psstore.c ${XMP_SRC}
-	${TOP}/src/strmplay.c ${TOP}/src/drlibs.c ${CMAKE_CURRENT_LIST_DIR}/strmio.c ${CMAKE_CURRENT_LIST_DIR}/psram.c
+	${TOP}/src/strmplay.c ${TOP}/src/drlibs.c ${TOP}/src/cover.c ${TOP}/third_party/tjpgd/tjpgd.c ${CMAKE_CURRENT_LIST_DIR}/strmio.c ${CMAKE_CURRENT_LIST_DIR}/psram.c
 	${TOP}/src/overlay.c ${TOP}/src/present.c ${TOP}/fonts/fonts.c)
 target_compile_definitions(simimod PRIVATE PICO_STACK_SIZE=0x1000 PICO_CORE1_STACK_SIZE=0x1000 PICO_MALLOC_PANIC=0 LIBXMP_STATIC)
 # core 0's stack is 4 KB (all of SCRATCH_Y): libxmp's loaders run on a bigger one (main.c)
@@ -52,3 +52,4 @@ set_source_files_properties(${TOP}/src/xmplay.c ${TOP}/src/strmplay.c PROPERTIES
 # dr_wav, dr_flac, dr_mp3: their own style; single precision for the FPU
 set_source_files_properties(${TOP}/src/drlibs.c PROPERTIES COMPILE_OPTIONS "-w;-fsingle-precision-constant;-O2")
 pico_generate_pio_header(simimod ${CMAKE_CURRENT_LIST_DIR}/psram.pio)
+set_source_files_properties(${TOP}/third_party/tjpgd/tjpgd.c PROPERTIES COMPILE_OPTIONS "-w")

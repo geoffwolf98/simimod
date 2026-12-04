@@ -11,8 +11,10 @@ smwav: $(SRC) $(TOP)/third_party/csid/csid.c
 strmtest: strmtest.c $(TOP)/src/strmplay.c $(TOP)/src/drlibs.c
 	$(CC) $(CFLAGS) -w -I$(TOP)/third_party/dr_libs -c -o drlibs.o $(TOP)/src/drlibs.c
 	$(CC) $(CFLAGS) -I$(TOP)/src -I$(TOP)/third_party/dr_libs -o $@ strmtest.c $(TOP)/src/strmplay.c drlibs.o -lm
+covertest: covertest.c $(TOP)/src/cover.c $(TOP)/third_party/tjpgd/tjpgd.c
+	$(CC) $(CFLAGS) -I$(TOP)/src -I$(TOP)/third_party/tjpgd -o $@ covertest.c $(TOP)/src/cover.c $(TOP)/third_party/tjpgd/tjpgd.c
 clean:
-	rm -f smwav strmtest csid.o lite-*.o drlibs.o fstest ftptest
+	rm -f smwav strmtest covertest csid.o lite-*.o drlibs.o fstest ftptest
 
 FATFS = $(TOP)/third_party/fatfs/ff.c $(TOP)/third_party/fatfs/ffsystem.c $(TOP)/third_party/fatfs/ffunicode.c
 fstest: fstest.c diskio_img.c $(TOP)/src/store.c $(TOP)/src/lencache.c $(TOP)/src/songlen.c $(TOP)/src/md5.c $(FATFS)
