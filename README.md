@@ -5,10 +5,15 @@ or 2 W: tracker modules (.MOD, .S3M, .XM, .IT), C64 SID tunes (.SID),
 MIDI files (.MID) and recordings (.MP3, .FLAC, .WAV) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.12.0 (4 Dec 2026).
+Version 0.12.1 (4 Dec 2026).
 
 ## Changes
 
+* 0.12.1: SIDs whose init runs long now play (cSID-light stopped init
+  after 100,000 instructions; Georg Feil's Synth Sample unpacks for
+  139,000, and was silent): now 4 million. And the subtune count is read
+  from the file again, so , and . reach every tune in a SID (all SIDs
+  showed "1 of 1").
 * 0.12.0: cover art on the play screen for .MP3, .FLAC and .WAV: the
   JPEG in an MP3's ID3v2 tag (APIC) or a FLAC's PICTURE block (the
   front cover if there are several), else cover.jpg, folder.jpg,
@@ -371,7 +376,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.12.0.uf2
+    cp build-pico/simimod.uf2 simimod-0.12.1.uf2
 
 PC test (any Linux with gcc):
 

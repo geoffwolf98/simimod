@@ -42,8 +42,9 @@ Where simimod changed a file, the change is described at its top.
   Licence: "Do what you want with this code, but please mention me as
   its original author."
   Changed: single precision maths, waveform and filter tables, skipping
-  ahead, one memory block, details for the screen (see the top of
-  csid.c). csid_wf.h is made by tools/mkcsidwf.c from cSID's formula.
+  ahead, one memory block, details for the screen, a longer limit
+  on init (4 million instructions), the subtune count set (see the top
+  of csid.c). csid_wf.h is made by tools/mkcsidwf.c from cSID's formula.
 
 * TinySoundFont (third_party/tsf)
   Bernhard Schelling, https://github.com/schellingb/TinySoundFont

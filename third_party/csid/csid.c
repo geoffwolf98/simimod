@@ -188,7 +188,7 @@ char isExt(char *filename, char* ext);
 void init (byte subt)
 {
  static int timeout; subtune = subt; initCPU(initaddr); initSID(); A=subtune; memory[1]=0x37; memory[0xDC05]=0;
- for(timeout=100000;timeout>=0;timeout--) { if (CPU()) break; } 
+ for(timeout=4000000;timeout>=0;timeout--) { if (CPU()) break; } /* simimod: was 100000; some inits run longer (Georg Feil's Synth Sample unpacks for 139000) */ 
  if (timermode[subtune] || memory[0xDC05]) { //&& playaddf {   //CIA timing
   if (!memory[0xDC05]) {memory[0xDC04]=0x24; memory[0xDC05]=0x40;} //C64 startup-default
   frame_sampleperiod = (memory[0xDC04]+memory[0xDC05]*256)/clock_ratio; }
@@ -750,6 +750,7 @@ int libcsid_load(unsigned char *_buffer, int _bufferlen, int _subtune) {
 
   initaddr=filedata[0xA]+filedata[0xB]? filedata[0xA]*256+filedata[0xB] : loadaddr; playaddr=playaddf=filedata[0xC]*256+filedata[0xD]; printf("\nInit:$%4.4X,Play:$%4.4X, ",initaddr,playaddr);
   subtune_amount=filedata[0xF];
+  subtune_count = subtune_amount; start_song = filedata[0x11]; is_rsid = filedata[0] == 'R'; /* simimod: these were never set */
   preferred_SID_model[0] = (filedata[0x77]&0x30)>=0x20? 8580 : 6581;
   printf("Subtunes:%d , preferred SID-model:%d", subtune_amount, preferred_SID_model[0]);
   preferred_SID_model[1] = (filedata[0x77]&0xC0)>=0x80 ? 8580 : 6581;
