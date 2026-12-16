@@ -5,10 +5,24 @@ or 2 W: tracker modules (.MOD, .S3M, .XM, .IT), C64 SID tunes (.SID),
 MIDI files (.MID) and recordings (.MP3, .FLAC, .WAV) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.13.9 (16 Dec 2026).
+Version 0.13.11 (16 Dec 2026).
 
 ## Changes
 
+* 0.13.11: The event log showed why there was no sound: headphones
+  connect to their last player by themselves as soon as it is on, at
+  the same moment as simimod connects to them. simimod's attempt then
+  failed (0x0b, "connection already exists"), and the headphones'
+  connection, which worked and set up the sound, was ignored as not
+  ours. Now a connection the headphones make is taken as ours, and a
+  0x0b waits for theirs. While Bluetooth is off, simimod cannot be
+  connected to.
+* 0.13.10: Bluetooth off and on, then connecting, still gave no sound;
+  and at start a tune begun before the headphones had connected stayed
+  silent. A new connection now waits until the last disconnection has
+  really finished (up to 6 s). L on the Bluetooth page shows the last
+  12 Bluetooth events with their times, to see on the device what
+  happens.
 * 0.13.9: After FTP mode, Bluetooth reconnected by itself but no sound
   came; disconnecting and connecting again by hand cured it. Now
   simimod does that itself: connected, sound waiting, and no packet
@@ -454,6 +468,7 @@ keeps playing while it is open.
 | Up / Down | choose |
 | Enter | connect to the one chosen (switches the radio on if needed; during a search, stops it first) |
 | D | disconnect: back to the speaker |
+| L | the event log instead of the list (what Bluetooth did, newest first) |
 | X | forget the paired one chosen |
 | + / - | volume |
 | Esc, Shift+B | back (Bluetooth stays on) |
@@ -508,7 +523,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.13.9.uf2
+    cp build-pico/simimod.uf2 simimod-0.13.11.uf2
 
 PC test (any Linux with gcc):
 

@@ -1078,6 +1078,7 @@ out:
 #if SIMIMOD_BT
 static void pause_toggle(void);
 static int bt_sel;
+static int bt_show_log;		/* L: the event log instead of the list */
 static int bt_was;		/* bt_state() at the last look */
 
 static bt_dev_t bt_d[BT_MAX_KEYS + BT_MAX_FOUND];	/* not on the 4 KB stack */
@@ -1112,6 +1113,15 @@ static void draw_bt(void)
 		txt_fit(8, y + 28, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
 	}
 	y += 36;
+	if (bt_show_log) {	/* L: the last events, newest first */
+		const char *ln;
+		for (i = 0; i < 8 && bt_log(i, &ln); ++i)
+			txt_fit(8, y + 15 + i * ROW_H, FONT_SMALLL, ln, SCREEN_W - 16, BLACK);
+		gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
+		txt(4, SCREEN_H - 20, FONT_SMALLL, "Event log, newest first (L: the list again)", BLACK);
+		txt(4, SCREEN_H - 5, FONT_SMALLL, "S search  Enter connect  D disconnect  o on/off", BLACK);
+		return;
+	}
 	if (bt_sel >= n)
 		bt_sel = n ? n - 1 : 0;
 	if (!n)
@@ -1127,7 +1137,7 @@ static void draw_bt(void)
 	}
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
 	txt(4, SCREEN_H - 20, FONT_SMALLL, "S search  Enter connect  D disconnect  X forget", BLACK);
-	txt(4, SCREEN_H - 5, FONT_SMALLL, "o radio on/off  +/- volume  Esc back (music plays on)", BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, "o on/off  L log  +/- volume  Esc back (music plays on)", BLACK);
 }
 
 static void key_bt(int code)
@@ -1136,6 +1146,7 @@ static void key_bt(int code)
 	int n = bt_list(d, (int)ZW_COUNT(bt_d)), st = bt_state();
 	switch (code) {
 	case KC_ESC: case KC_BS: case 'B': bt_screen = 0; break;
+	case 'l': case 'L': bt_show_log = !bt_show_log; break;
 	case KC_UP: if (bt_sel > 0) bt_sel--; break;
 	case KC_DOWN: if (bt_sel < n - 1 && bt_sel < 7) bt_sel++; break;
 	case 's': case 'S':

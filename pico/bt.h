@@ -64,6 +64,9 @@ void bt_stats(bt_stats_t *s);
 /* the connection dropped by itself since the last call (pause the music) */
 int bt_dropped(void);
 
+/* event log line i (0 newest); 0 when there is none */
+int bt_log(int i, const char **line);
+
 /* main loop, often: saves the keys, timeouts */
 void bt_service(void);
 

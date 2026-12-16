@@ -21,6 +21,7 @@
  */
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "hardware/sync.h"
@@ -127,7 +128,12 @@ static uint32_t stop_t0;
 static void do_connect(const uint8_t *a);
 static void say(const char *s);
 
-static int radio_quiet(void) { return !inq_busy && !name_busy; }
+/* a disconnection we asked for is still going (a new connection waits) */
+static int releasing;
+static uint16_t old_cid;
+static uint32_t release_t0;
+
+static int radio_quiet(void) { return !inq_busy && !name_busy && !releasing; }
 
 /* the search is over (or stopped) and the radio free: what next */
 static void after_search(void)
@@ -172,7 +178,36 @@ typedef struct {
 static bkey_t keys[BT_MAX_KEYS];
 static volatile int keys_dirty;
 
-static void say(const char *s) { snprintf(msg, sizeof(msg), "%s", s); }
+/* the last events, with the time in seconds since start: L on the
+ * Bluetooth page shows them (to find out what went wrong on a device) */
+#define NLOG 12
+static char logl[NLOG][40];
+static int log_n;
+static void blog(const char *fmt, ...)
+{
+	va_list ap;
+	char *d = logl[log_n % NLOG];
+	uint32_t ms = to_ms_since_boot(get_absolute_time());
+	int k = snprintf(d, sizeof(logl[0]), "%lu.%lu ", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000 / 100));
+	va_start(ap, fmt);
+	vsnprintf(d + k, sizeof(logl[0]) - (size_t)k, fmt, ap);
+	va_end(ap);
+	log_n++;
+}
+
+int bt_log(int i, const char **line)	/* i = 0 newest; 0 when none */
+{
+	if (i >= NLOG || i >= log_n)
+		return 0;
+	*line = logl[(log_n - 1 - i) % NLOG];
+	return 1;
+}
+
+static void say(const char *s)
+{
+	snprintf(msg, sizeof(msg), "%s", s);
+	blog("%.32s", s);
+}
 
 void (*bt_progress)(int step, const char *what);
 /* inside step 4, n 1..11: recorded (4 * 100 + n) but not drawn */
@@ -290,6 +325,8 @@ static void pump(void)
 	if (prebuf) {
 		if (lvl < rate * (prebuf == 1 ? PREBUF_MS : REBUF_MS) / 1000)
 			return;
+		if (prebuf == 1)
+			blog("sending (in %lu, out %lu, mf %d)", (unsigned long)rate, (unsigned long)out_rate, max_frames);
 		prebuf = 0;
 	}
 	if (lvl > rate * MAX_LAG_MS / 1000) {	/* fell behind: keep the newest */
@@ -347,6 +384,8 @@ static void send_now(void)
 			wait_cur = w;
 		rtp_ts += (uint32_t)st_frames * enc->num_audio_frames(&enc_state);
 		packets++;
+		if (packets == 1)
+			blog("first packet sent (%d bytes)", st_bytes + 1);
 		st_frames = st_bytes = ready = 0;
 		pump();		/* the next one now, not at the next tick */
 	} else {
@@ -467,6 +506,8 @@ static void keys_save(void)
 
 static void stream_off(void)
 {
+	if (streaming)
+		blog("sound back to the speaker (%lu sent)", (unsigned long)packets);
 	btstack_run_loop_remove_timer(&tick);
 	streaming = 0;
 	audio_set_tap(NULL);
@@ -507,7 +548,7 @@ static void set_name(char *dst, const uint8_t *s, int len)
 	dst[len] = 0;
 }
 
-static void do_connect(const uint8_t *a)
+static void set_peer(const uint8_t *a)
 {
 	int i;
 	memcpy(peer, a, 6);
@@ -519,6 +560,11 @@ static void do_connect(const uint8_t *a)
 		snprintf(peer_name, sizeof(peer_name), "%s", keys[i].name);
 	if (!peer_name[0])
 		snprintf(peer_name, sizeof(peer_name), "%s", bd_addr_to_str(peer));
+}
+
+static void do_connect(const uint8_t *a)
+{
+	set_peer(a);
 	enc = NULL;
 	max_frames = 0;
 	state = BT_CONNECTING;
@@ -533,16 +579,20 @@ static void do_connect(const uint8_t *a)
 /* the chip is working (first time, or Bluetooth switched on again) */
 static void now_ready(void)
 {
+	const uint8_t *to = auto_pending == 1 ? auto_addr : (auto_pending == 2 && keys[0].used) ? keys[0].addr : NULL;
 	state = BT_IDLE;
-	say("On: S to search, Enter to connect");
-	if (auto_pending == 1) {
-		auto_pending = 0;
-		do_connect(auto_addr);
-	} else if (auto_pending == 2 && keys[0].used) {
-		auto_pending = 0;
-		do_connect(keys[0].addr);
-	}
 	auto_pending = 0;
+	gap_connectable_control(1);	/* the headphones may connect to us */
+	say("On: S to search, Enter to connect");
+	if (!to)
+		return;
+	if (radio_quiet()) {
+		do_connect(to);
+	} else {	/* the last disconnection first */
+		memcpy(conn_addr, to, 6);
+		conn_wait = 1;
+		say("Waiting for the last disconnection...");
+	}
 }
 
 static void hci_handler(uint8_t type, uint16_t ch, uint8_t *ev, uint16_t size)
@@ -628,8 +678,37 @@ static void a2dp_handler(uint8_t type, uint16_t ch, uint8_t *ev, uint16_t size)
 	switch (hci_event_a2dp_meta_get_subevent_code(ev)) {
 	case A2DP_SUBEVENT_SIGNALING_CONNECTION_ESTABLISHED: {
 		uint8_t st = a2dp_subevent_signaling_connection_established_get_status(ev);
-		if (a2dp_subevent_signaling_connection_established_get_a2dp_cid(ev) != cid)
+		uint16_t ecid = a2dp_subevent_signaling_connection_established_get_a2dp_cid(ev);
+		blog("signal up cid %u st %02x (ours %u)", ecid, st, cid);
+		if (ecid != cid) {
+			/* The headphones connected to us by themselves (they do
+			 * as soon as their last player shows up, at the same
+			 * time as ours to them, which then fails with 0x0b):
+			 * take theirs, as if it were ours. */
+			if (st != ERROR_CODE_SUCCESS)
+				break;
+			if (state == BT_IDLE || state == BT_CONNECTING) {
+				bd_addr_t a;
+				a2dp_subevent_signaling_connection_established_get_bd_addr(ev, a);
+				set_peer(a);
+				cid = ecid;
+				enc = NULL;
+				max_frames = 0;
+				state = BT_CONNECTING;
+				connect_t0 = to_ms_since_boot(get_absolute_time());
+				say("They connected to us: setting up the sound...");
+			} else {
+				a2dp_source_disconnect(ecid);	/* off, or busy with another */
+			}
 			break;
+		}
+		if (st == ERROR_CODE_ACL_CONNECTION_ALREADY_EXISTS) {
+			/* they are connecting to us at the same time: wait for
+			 * theirs (above); the 25 s connect timeout still holds */
+			cid = 0;
+			say("They are connecting to us...");
+			break;
+		}
 		if (st != ERROR_CODE_SUCCESS) {
 			char s[48];
 			snprintf(s, sizeof(s), "Could not connect (0x%02x)", st);
@@ -642,8 +721,9 @@ static void a2dp_handler(uint8_t type, uint16_t ch, uint8_t *ev, uint16_t size)
 	case A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION: {
 		uint8_t cm, am;
 		btstack_sbc_channel_mode_t mode;
-		if (a2dp_subevent_signaling_media_codec_sbc_configuration_get_a2dp_cid(ev) != cid)
-			break;
+		if (a2dp_subevent_signaling_media_codec_sbc_configuration_get_a2dp_cid(ev) != cid &&
+		    (cid || (state != BT_IDLE && state != BT_CONNECTING)))
+			break;	/* (with cid 0, theirs may come before we know it) */
 		cm = a2dp_subevent_signaling_media_codec_sbc_configuration_get_channel_mode(ev);
 		am = a2dp_subevent_signaling_media_codec_sbc_configuration_get_allocation_method(ev);
 		mode = cm == AVDTP_CHANNEL_MODE_JOINT_STEREO ? SBC_CHANNEL_MODE_JOINT_STEREO :
@@ -651,6 +731,7 @@ static void a2dp_handler(uint8_t type, uint16_t ch, uint8_t *ev, uint16_t size)
 		       cm == AVDTP_CHANNEL_MODE_DUAL_CHANNEL ? SBC_CHANNEL_MODE_DUAL_CHANNEL : SBC_CHANNEL_MODE_MONO;
 		out_rate = a2dp_subevent_signaling_media_codec_sbc_configuration_get_sampling_frequency(ev);
 		bitpool = a2dp_subevent_signaling_media_codec_sbc_configuration_get_max_bitpool_value(ev);
+		blog("SBC %lu Hz bp %d cm %u", (unsigned long)out_rate, bitpool, cm);
 		enc = btstack_sbc_encoder_bluedroid_init_instance(&enc_state);
 		enc->configure(&enc_state, SBC_MODE_STANDARD,
 			       a2dp_subevent_signaling_media_codec_sbc_configuration_get_block_length(ev),
@@ -660,6 +741,16 @@ static void a2dp_handler(uint8_t type, uint16_t ch, uint8_t *ev, uint16_t size)
 		break;
 	}
 	case A2DP_SUBEVENT_STREAM_ESTABLISHED:
+		blog("stream est cid %u st %02x enc %d", a2dp_subevent_stream_established_get_a2dp_cid(ev),
+		     a2dp_subevent_stream_established_get_status(ev), enc != NULL);
+		if (!cid && (state == BT_IDLE || state == BT_CONNECTING) &&
+		    a2dp_subevent_stream_established_get_status(ev) == ERROR_CODE_SUCCESS) {
+			bd_addr_t a;	/* theirs, not seen before: take it */
+			a2dp_subevent_stream_established_get_bd_addr(ev, a);
+			set_peer(a);
+			cid = a2dp_subevent_stream_established_get_a2dp_cid(ev);
+			state = BT_CONNECTING;
+		}
 		if (a2dp_subevent_stream_established_get_a2dp_cid(ev) != cid)
 			break;
 		if (a2dp_subevent_stream_established_get_status(ev) != ERROR_CODE_SUCCESS || !enc)
@@ -671,6 +762,8 @@ static void a2dp_handler(uint8_t type, uint16_t ch, uint8_t *ev, uint16_t size)
 		int i;
 		prog_t = to_ms_since_boot(get_absolute_time());
 		prog_pk = packets;
+		blog("stream started cid %u (ours %u) rate %lu", a2dp_subevent_stream_started_get_a2dp_cid(ev), cid,
+		     (unsigned long)in_rate);
 		if (a2dp_subevent_stream_started_get_a2dp_cid(ev) != cid)
 			break;
 		stream_reset();
@@ -697,6 +790,7 @@ static void a2dp_handler(uint8_t type, uint16_t ch, uint8_t *ev, uint16_t size)
 			send_now();
 		break;
 	case A2DP_SUBEVENT_STREAM_SUSPENDED:
+		blog("suspended by them");
 		/* the headphones paused the stream (a call, a button): ask again */
 		if (a2dp_subevent_stream_suspended_get_a2dp_cid(ev) == cid && state == BT_STREAMING) {
 			streaming = 0;
@@ -705,10 +799,17 @@ static void a2dp_handler(uint8_t type, uint16_t ch, uint8_t *ev, uint16_t size)
 		}
 		break;
 	case A2DP_SUBEVENT_STREAM_RELEASED:
+		blog("stream released");
 		if (a2dp_subevent_stream_released_get_a2dp_cid(ev) == cid && state == BT_STREAMING)
 			stream_off();
 		break;
 	case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
+		blog("released cid %u (ours %u, old %u)", a2dp_subevent_signaling_connection_released_get_a2dp_cid(ev), cid, old_cid);
+		if (releasing && a2dp_subevent_signaling_connection_released_get_a2dp_cid(ev) == old_cid) {
+			releasing = 0;
+			after_search();	/* a connection waiting for this goes now */
+			break;
+		}
 		if (a2dp_subevent_signaling_connection_released_get_a2dp_cid(ev) == cid) {
 			if (redo) {	/* our own restart of a silent stream */
 				redo = 0;
@@ -839,8 +940,12 @@ void bt_stop(void)
 	if (stack_up) {
 		if (inq_busy || name_busy)
 			search_stop();
-		if (cid)
-			a2dp_source_disconnect(cid);
+		gap_connectable_control(0);	/* off: they cannot connect to us */
+		if (cid && a2dp_source_disconnect(cid) == ERROR_CODE_SUCCESS) {
+			old_cid = cid;
+			releasing = 1;
+			release_t0 = to_ms_since_boot(get_absolute_time());
+		}
 		bt_poll();
 	}
 	state = BT_OFF;
@@ -1010,6 +1115,11 @@ int bt_dropped(void)
 void bt_service(void)
 {
 	bt_poll();	/* runs BTstack: events, timers, sending */
+	if (releasing && to_ms_since_boot(get_absolute_time()) - release_t0 >= 6000u) {
+		blog("release timed out");
+		releasing = 0;
+		after_search();
+	}
 	if (state == BT_OFF || state == BT_FAILED)
 		return;
 	if (keys_dirty)
@@ -1021,6 +1131,7 @@ void bt_service(void)
 			prog_pk = packets;
 			prog_t = now;
 		} else if (now - prog_t >= STALL_MS && now - redo_t >= 20000u) {
+			blog("stall: ring %lu, restarting", (unsigned long)(r_head - r_tail));
 			redo = 1;	/* at most once in 20 s */
 			redo_t = now;
 			redos++;
