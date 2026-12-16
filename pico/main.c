@@ -651,6 +651,7 @@ static const help_t help_list[] = {
 	{ "Up/Down", "move (PgUp/PgDn, Home/End: further)" },
 	{ "Enter", "open the folder, or play the file" },
 	{ "Esc, Bksp", "up a folder" },
+	{ "Shift+M", "back to the shell (the UF2 loader's menu)" },
 	{ "P", "the now-playing screen" },
 	{ "A", "auto play on/off: plays what the cursor stops on" },
 	{ "S", "search: type part of a name, Enter, Esc cancels" },
@@ -665,7 +666,6 @@ static const help_t help_list[] = {
 #if SIMIMOD_BT
 	{ "Shift+B", "Bluetooth headphones: S search, Enter connect" },
 #endif
-	{ "Shift+M", "the UF2 loader's menu" },
 	{ "Shift+R", "restart" },
 	{ "Shift+O", "switch off" },
 	{ "Shift+T", "test the 8 MB PSRAM (speed, all of it)" },
@@ -681,8 +681,9 @@ static const help_t help_play[] = {
 	{ "L", "SID with no known length: 5/10/20 min, never" },
 	{ "0", "stop" },
 	{ "Esc, Bksp", "the list (it keeps playing; >> marks it)" },
+	{ "Shift+M", "back to the shell (the UF2 loader's menu)" },
 	{ "+ / -", "volume" },
-	{ "Shift+F/M/R/O", "FTP, loader menu, restart, off" },
+	{ "Shift+F/R/O", "FTP, restart, off" },
 #if SIMIMOD_BT
 	{ "Shift+B", "Bluetooth headphones" },
 #endif
@@ -1586,12 +1587,29 @@ static int xm_open(const char *path)
 	}
 	if (psram_ok) {	/* into PSRAM: quick, no flash written */
 		static ps_dev_t pd;
+		int attempt;
+#if SIMIMOD_BT
+		bt_hold(1);	/* its 32 KB sound buffer, back after the load */
+#endif
+		for (attempt = 0; attempt < 2; ++attempt) {
 		pd.write = ps_write;
 		pd.read = ps_read;
 		pd.size = PSRAM_SIZE;
 		pd.base = 0xa0000000u;	/* not memory: anything that reads it faults */
 		pd.keep_small = 16 * 1024;	/* drums and short loops: read the most */
+		/* small samples kept in RAM, read the most; less with Bluetooth
+		 * on, whose sound buffer took 32 KB; none at all on a second try,
+		 * after a load that ran out of memory */
+#if SIMIMOD_BT
+		pd.ram_budget = bt_radio_up() ? 32 * 1024 : 64 * 1024;
+#else
 		pd.ram_budget = 64 * 1024;
+#endif
+		if (attempt) {
+			pd.keep_small = 0;
+			pd.ram_budget = 0;
+			f_lseek(&xm_fil, 0);
+		}
 		psstore_begin(&pd);
 		libxmp_sample_owns = owns_either;
 		libxmp_sample_external = psstore_owns;
@@ -1604,9 +1622,17 @@ static int xm_open(const char *path)
 		libxmp_sample_store = NULL;
 		libxmp_stream_open = NULL;
 		r = xo_result;
+		if (r != ZW_EIO && r != ZW_ENOMEM)
+			break;
+		xmplay_close();		/* (whatever the failed load left) */
+		malloc_trim(0);
+		}
 		xm_in_psram = r == ZW_OK;
 		free(st);
 		f_close(&xm_fil);
+#if SIMIMOD_BT
+		bt_hold(0);
+#endif
 		drain_keys();
 		return r;
 	}
@@ -1715,6 +1741,7 @@ static int play_entry(int i)
 			xmplay_close();
 			heap_free(&fr, &big);
 			snprintf(status, sizeof(status), r == ZW_ENOMEM ? "%s: not enough memory (%lu KB free)" :
+				 r == ZW_EIO ? "%s: could not load it (out of memory? %lu KB free)" :
 				 "%s: not a module it can play", e->name, (unsigned long)(fr / 1024));
 			return -1;
 		}
@@ -1754,6 +1781,9 @@ static int play_entry(int i)
 			if (r == ZW_ENOMEM)
 				snprintf(status, sizeof(status), "%s: not enough memory (%lu KB free)", e->name,
 					 (unsigned long)(fr / 1024));
+			else if (r == ZW_EIO)
+				snprintf(status, sizeof(status), "%s: could not load it (out of memory? %lu KB free)",
+					 e->name, (unsigned long)(fr / 1024));
 			else if (r == ZW_ECANCEL)
 				snprintf(status, sizeof(status), no_copy ? "%s: Enter to play (its samples go into flash first)" :
 					 "%s: stopped (or the flash write failed)", e->name);

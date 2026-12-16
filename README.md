@@ -5,10 +5,53 @@ or 2 W: tracker modules (.MOD, .S3M, .XM, .IT), C64 SID tunes (.SID),
 MIDI files (.MID) and recordings (.MP3, .FLAC, .WAV) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.13.11 (16 Dec 2026).
+Version 0.13.16 (16 Dec 2026).
 
 ## Changes
 
+* 0.13.16: Switching Bluetooth on after _mercury.xm (17 KB left) hung
+  the keyboard side (the music played on): a malloc failed in code that
+  does not check. Bluetooth now only takes its sound buffer with 24 KB
+  to spare after it, and otherwise says so ("stop the tune first") or
+  plays through the speaker. IT modules use less RAM: the loader's
+  64 KB buffer is given back after the samples and patterns use one
+  grown to their size; the track lists keep only the tracks kept after
+  sharing (a big IT had thousands of empty slots). _qre2.it now peaks
+  at 234 KB on the PC (was 315), _mercury.xm at 247. Output unchanged,
+  bit for bit, on both and on six MODs.
+* 0.13.15: From a tester (thank you): the Bluetooth gap count went on
+  climbing with nothing playing, though nothing could be heard; running
+  short of silence is no longer counted. Shift+M (back to the shell) is
+  now on the first help page, in both lists; it was below the fold.
+* 0.13.14: _mercury.xm still failed (252 KB free). Measured again on
+  the PC, by allocation: the XM loader reserved 1024 sample headers
+  (about 70 KB) for a moment before cutting them down to the 22 used;
+  now it starts at one per instrument and grows. The mix buffers are
+  sized for 32 BPM (the slowest MOD, XM, S3M and IT can set), 30 KB
+  instead of 48. Envelopes hold 25 points (IT's most) instead of 32.
+  With Bluetooth on, its 32 KB sound buffer is given back while an XM
+  or IT module loads and taken again after (16 KB if 32 no longer
+  fits; the headphones hear nothing during the load). Loading
+  _mercury.xm now peaks at 258 KB on the PC (was 381 in 0.13.12), less
+  on the PicoCalc. Output unchanged, bit for bit, on both test modules.
+* 0.13.13: Still not enough RAM for _mercury.xm with about 300 KB free
+  (measured on the PC: about 330 KB kept, 380 KB at the peak of the
+  load). Now: the XM loader's 64 KB pattern buffer grows only to the
+  largest pattern (a few KB), samples are streamed into PSRAM through
+  4 KB instead of 32 KB, and a load that runs out of memory is tried
+  again with no small samples kept in RAM (all from PSRAM). Together
+  about 80 KB less at the peak. The output is unchanged (the same
+  samples, bit for bit, on both test modules). A load that fails part
+  way now says "could not load it (out of memory?)" with the RAM free,
+  instead of "not a module it can play".
+* 0.13.12: XM and IT modules failed ("not a module it can play") since
+  Bluetooth came in: libxmp ran short of RAM (its loaders report a
+  failed allocation that way), as Bluetooth's sound buffer took 64 KB
+  for good. The buffer is now 32 KB and is only taken once Bluetooth
+  is switched on, so with it off simimod has its RAM as before 0.13;
+  with it on, the small samples kept in RAM (beside PSRAM) get 32 KB
+  instead of 64. The waiting sound limit is now 150 ms (100 ms gathered
+  at the start).
 * 0.13.11: The event log showed why there was no sound: headphones
   connect to their last player by themselves as soon as it is on, at
   the same moment as simimod connects to them. simimod's attempt then
@@ -489,8 +532,9 @@ play screens show the encoder's share and the gaps too. Bluetooth adds
 about 0.2 s of delay, as it does everywhere.
 
 How it works: core 1 renders exactly as before; each buffer, after the
-volume, goes into a ring (about half a second) instead of to the speaker (which stays
-quiet). BTstack runs on core 0 from the main loop (the radio is polled
+volume, goes into a ring (about 0.2 s) instead of to the speaker (which stays
+quiet; the ring takes 32 KB of RAM once Bluetooth is first switched on).
+BTstack runs on core 0 from the main loop (the radio is polled
 every 2 ms while Bluetooth is on, as PicoC64 does), takes
 the sound out of the ring, converts it to the headphones' rate (32 kHz
 to 44.1 kHz for the trackers, SID and MIDI; MP3 and FLAC at 44.1 kHz
@@ -523,7 +567,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.13.11.uf2
+    cp build-pico/simimod.uf2 simimod-0.13.16.uf2
 
 PC test (any Linux with gcc):
 

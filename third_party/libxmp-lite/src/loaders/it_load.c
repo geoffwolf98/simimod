@@ -1189,6 +1189,7 @@ static int it_load(struct module_data *m, HIO_HANDLE *f, const int start)
 	uint32 *pp_smp;		/* Pointers to samples */
 	uint32 *pp_pat;		/* Pointers to patterns */
 	uint8 *patbuf = NULL;
+	int patcap = 0;		/* simimod: the pattern buffer's size (grown) */
 	uint8 *pos;
 	uint8 *end;
 	int new_fx, sample_mode;
@@ -1409,6 +1410,12 @@ static int it_load(struct module_data *m, HIO_HANDLE *f, const int start)
 	/* Reset any error status set by truncated samples. */
 	hio_error(f);
 
+	/* simimod: the 64 KB the sample decompressor needed goes back now;
+	 * the patterns get a buffer grown to the largest one (a few KB),
+	 * so it is not held while the tracks are being built */
+	free(patbuf);
+	patbuf = NULL;
+
 	D_(D_INFO "Stored patterns: %d", mod->pat);
 
 	/* Effects in muted channels are processed, so scan patterns first to
@@ -1441,6 +1448,14 @@ static int it_load(struct module_data *m, HIO_HANDLE *f, const int start)
 			continue;
 		}
 
+		if (pat_len > patcap) {	/* simimod */
+			uint8 *nb = (uint8 *)realloc(patbuf, pat_len);
+			if (nb == NULL) {
+				goto err4;
+			}
+			patbuf = nb;
+			patcap = pat_len;
+		}
 		if (hio_read(patbuf, 1, pat_len, f) < (size_t)pat_len) {
 			D_(D_CRIT "error scanning pattern %d", i);
 			goto err4;

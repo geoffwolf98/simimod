@@ -195,9 +195,9 @@ int libxmp_alloc_tracks_in_pattern(struct xmp_module *mod, int num)
  * release frees each xxt[] entry once (the freed ones are NULL), so a
  * shared track is safe.  Empty channels and repeated parts then cost
  * nothing, which matters with 8 bytes per event on a 520 KB machine. */
-static uint32 *share_hash;	/* by track number; for kept tracks only */
+static uint32 *share_hash;	/* the hash of each kept track (same order) */
 static int *share_kept;		/* the kept track numbers */
-static int share_n, share_max;
+static int share_n, share_max, share_trk;
 
 void libxmp_share_tracks_done(void)
 {
@@ -205,7 +205,28 @@ void libxmp_share_tracks_done(void)
 	free(share_kept);
 	share_hash = NULL;
 	share_kept = NULL;
-	share_n = share_max = 0;
+	share_n = share_max = share_trk = 0;
+}
+
+/* simimod: the lists hold only the kept tracks and grow as needed (a big
+ * IT has thousands of track numbers but a few hundred different tracks) */
+static int share_room(void)
+{
+	int nmax = share_max ? share_max * 2 : 64;
+	uint32 *h;
+	int *k;
+	if (share_n < share_max)
+		return 1;
+	h = (uint32 *) realloc(share_hash, sizeof(uint32) * nmax);
+	if (h == NULL)
+		return 0;
+	share_hash = h;
+	k = (int *) realloc(share_kept, sizeof(int) * nmax);
+	if (k == NULL)
+		return 0;
+	share_kept = k;
+	share_max = nmax;
+	return 1;
 }
 
 void libxmp_share_tracks(struct xmp_module *mod, int num)
@@ -213,15 +234,9 @@ void libxmp_share_tracks(struct xmp_module *mod, int num)
 	struct xmp_pattern *xxp = mod->xxp[num];
 	int c, k;
 
-	if (share_max != mod->trk) {	/* a new module */
+	if (share_trk != mod->trk) {	/* a new module */
 		libxmp_share_tracks_done();
-		share_hash = (uint32 *) malloc(sizeof(uint32) * mod->trk);
-		share_kept = (int *) malloc(sizeof(int) * mod->trk);
-		if (share_hash == NULL || share_kept == NULL) {
-			libxmp_share_tracks_done();
-			return;		/* not shared: more memory, same music */
-		}
-		share_max = mod->trk;
+		share_trk = mod->trk;
 	}
 	for (c = 0; c < mod->chn; c++) {
 		int t = xxp->index[c];
@@ -239,7 +254,7 @@ void libxmp_share_tracks(struct xmp_module *mod, int num)
 		h ^= (uint32) xt->rows;
 		for (k = 0; k < share_n; k++) {
 			int u = share_kept[k];
-			if (share_hash[u] == h && mod->xxt[u]->rows == xt->rows &&
+			if (share_hash[k] == h && mod->xxt[u]->rows == xt->rows &&
 			    memcmp(mod->xxt[u]->event, xt->event, len) == 0)
 				break;
 		}
@@ -247,11 +262,48 @@ void libxmp_share_tracks(struct xmp_module *mod, int num)
 			free(xt);
 			mod->xxt[t] = NULL;
 			xxp->index[c] = share_kept[k];
-		} else if (share_n < share_max) {
-			share_hash[t] = h;
+		} else if (share_room()) {
+			share_hash[share_n] = h;
 			share_kept[share_n++] = t;
 		}
 	}
+}
+
+/* simimod: after sharing, most track numbers point at nothing; number the
+ * kept tracks again from 0, so the track list is as long as the tracks
+ * kept (a 25 KB list of mostly empty slots becomes a few KB) */
+void libxmp_compact_tracks(struct xmp_module *mod)
+{
+	int *map, i, c, n = 0;
+	struct xmp_track **nt;
+
+	if (mod->xxt == NULL || mod->trk <= 0)
+		return;
+	map = (int *) malloc(sizeof(int) * mod->trk);
+	if (map == NULL)
+		return;
+	for (i = 0; i < mod->trk; i++) {
+		map[i] = mod->xxt[i] != NULL ? n : -1;
+		if (mod->xxt[i] != NULL)
+			mod->xxt[n++] = mod->xxt[i];
+	}
+	for (i = 0; i < mod->pat; i++) {
+		struct xmp_pattern *xxp = mod->xxp[i];
+		if (xxp == NULL)
+			continue;
+		for (c = 0; c < mod->chn; c++) {
+			int t = xxp->index[c];
+			if (t >= 0 && t < mod->trk)
+				xxp->index[c] = map[t] >= 0 ? map[t] : 0;
+		}
+	}
+	free(map);
+	if (n == mod->trk || n == 0)
+		return;
+	mod->trk = n;
+	nt = (struct xmp_track **) realloc(mod->xxt, sizeof(struct xmp_track *) * n);
+	if (nt != NULL)
+		mod->xxt = nt;
 }
 
 int libxmp_alloc_pattern_tracks(struct xmp_module *mod, int num, int rows)

@@ -45,4 +45,21 @@ Changed for simimod (each place is marked "simimod"):
   bit for bit, as with the samples in memory (checked on the same
   modules, with the samples behind addresses nothing may read).
 
+* src/loaders/xm_load.c: the pattern buffer is grown to the largest
+  packed pattern instead of a fixed 64 KB; the sample headers start at
+  one per instrument and grow as the loader already allowed, instead of
+  1024 of them (about 70 KB) shrunk at the end.
+* src/loaders/sample.c: samples streamed out (libxmp_stream_*) are read
+  through 4 KB, not 32 KB (IT's block decompressor still gets 32 KB).
+* src/mixer.c: the mix buffers are sized for 32 BPM (the slowest MOD,
+  XM, S3M and IT set), not XMP_MIN_BPM (20): 30 KB instead of 48 KB.
+* include/xmp.h: XMP_MAX_ENV_POINTS 25 (IT's most), not 32: 84 bytes
+  less per instrument.
+* src/loaders/it_load.c: the 64 KB buffer is freed after the samples;
+  the patterns use a buffer grown to the largest packed pattern.
+* src/loaders/common.c: the track-sharing lists hold only the kept
+  tracks (grown as needed); libxmp_compact_tracks() renumbers the kept
+  tracks from 0 after a load, so the track list has no empty slots
+  (called from load.c).
+
 Not included: win32.c, and everything outside the lite build.

@@ -64,6 +64,10 @@ void bt_stats(bt_stats_t *s);
 /* the connection dropped by itself since the last call (pause the music) */
 int bt_dropped(void);
 
+/* 1: give back the sound buffer while an XM/IT module loads; 0: take it
+ * again (and go on sending) */
+void bt_hold(int on);
+
 /* event log line i (0 newest); 0 when there is none */
 int bt_log(int i, const char **line);
 

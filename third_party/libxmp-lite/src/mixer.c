@@ -1172,8 +1172,10 @@ int libxmp_mixer_on(struct context_data *ctx, int rate, int format, int c4rate)
 	 * (simimod never changes it), not at twice it with a 49170 Hz
 	 * minimum: 48 KB instead of 147 KB at 32 kHz.  A longer tick would
 	 * be cut to fit by the checks on s->ticksize, as before. */
+	/* simimod: and at 32 BPM, the slowest that MOD, XM, S3M and IT can
+	 * set (XMP_MIN_BPM, 20, is for formats not in the lite build): 30 KB */
 	total_size = output_chn * libxmp_mixer_get_ticksize(rate,
-				DEFAULT_TIME_FACTOR, PAL_RATE, XMP_MIN_BPM);
+				DEFAULT_TIME_FACTOR, PAL_RATE, 32);
 	if (total_size < 0)
 		goto err;
 	CLAMP(total_size, 1024, XMP_MAX_FRAMESIZE);

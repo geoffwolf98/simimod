@@ -231,6 +231,7 @@ int xmp_test_module_from_callbacks(void *priv, struct xmp_callbacks callbacks,
 }
 
 void libxmp_share_tracks_done(void);	/* simimod: loaders/common.c */
+void libxmp_compact_tracks(struct xmp_module *);	/* simimod: loaders/common.c */
 
 static int load_module(xmp_context opaque, HIO_HANDLE *h)
 {
@@ -254,6 +255,8 @@ static int load_module(xmp_context opaque, HIO_HANDLE *h)
 			D_(D_WARN "load format: %s", format_loaders[i]->name);
 			load_result = format_loaders[i]->loader(m, h, 0);
 			libxmp_share_tracks_done();	/* simimod */
+			if (load_result >= 0)
+				libxmp_compact_tracks(mod);	/* simimod */
 			break;
 		}
 	}

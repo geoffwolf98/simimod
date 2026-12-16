@@ -127,7 +127,7 @@ extern "C" {
 
 /* limits */
 #define XMP_MAX_KEYS		121	/* Number of valid keys */
-#define XMP_MAX_ENV_POINTS	32	/* Max number of envelope points */
+#define XMP_MAX_ENV_POINTS	25	/* simimod: IT's most (XM has 12); was 32 */
 #define XMP_MAX_MOD_LENGTH	256	/* Max number of patterns in module */
 #define XMP_MAX_CHANNELS	64	/* Max number of channels in module */
 #define XMP_MAX_SRATE		768000	/* max sampling rate (Hz) */

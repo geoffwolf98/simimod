@@ -64,8 +64,9 @@ static int xm_test(HIO_HANDLE *f, char *t, const int start)
 }
 
 static int load_xm_pattern(struct module_data *m, int num, int version,
-			   uint8 *patbuf, HIO_HANDLE *f)
+			   uint8 **patbufp, int *patcap, HIO_HANDLE *f)
 {
+	uint8 *patbuf;
 	const int headsize = version > 0x0102 ? 9 : 8;
 	struct xmp_module *mod = &m->mod;
 	struct xm_pattern_header xph;
@@ -103,6 +104,17 @@ static int load_xm_pattern(struct module_data *m, int num, int version,
 	}
 
 	size = xph.datasize;
+	/* simimod: the buffer grows to the largest packed pattern (a few KB
+	 * usually) instead of a fixed 64 KB: less RAM at the peak of a load */
+	if (size > *patcap) {
+		uint8 *nb = (uint8 *) realloc(*patbufp, size);
+		if (nb == NULL) {
+			goto err;
+		}
+		*patbufp = nb;
+		*patcap = size;
+	}
+	patbuf = *patbufp;
 	pat = patbuf;
 
 	size_read = hio_read(patbuf, 1, size, f);
@@ -290,7 +302,8 @@ err:
 static int load_patterns(struct module_data *m, int version, HIO_HANDLE *f)
 {
 	struct xmp_module *mod = &m->mod;
-	uint8 *patbuf;
+	uint8 *patbuf = NULL;	/* simimod: grown as needed (load_xm_pattern) */
+	int patcap = 0;
 	int i, j;
 
 	mod->pat++;
@@ -300,12 +313,8 @@ static int load_patterns(struct module_data *m, int version, HIO_HANDLE *f)
 
 	D_(D_INFO "Stored patterns: %d", mod->pat - 1);
 
-	if ((patbuf = (uint8 *) calloc(1, 65536)) == NULL) {
-		return -1;
-	}
-
 	for (i = 0; i < mod->pat - 1; i++) {
-		if (load_xm_pattern(m, i, version, patbuf, f) < 0) {
+		if (load_xm_pattern(m, i, version, &patbuf, &patcap, f) < 0) {
 			goto err;
 		}
 		libxmp_share_tracks(mod, i);	/* simimod */
@@ -443,8 +452,11 @@ static int load_instruments(struct module_data *m, int version,
 
 	D_(D_INFO "Instruments: %d", mod->ins);
 
-	/* ESTIMATED value! We don't know the actual value at this point */
-	mod->smp = MAX_SAMPLES;
+	/* ESTIMATED value! We don't know the actual value at this point.
+	 * simimod: one per instrument to start with (it grows by half as
+	 * needed, below), not MAX_SAMPLES: that was 1024 sample headers,
+	 * about 70 KB for a moment on a 520 KB machine */
+	mod->smp = mod->ins > 0 ? mod->ins : 1;
 
 	if (libxmp_init_instrument(m) < 0) {
 		return -1;

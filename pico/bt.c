@@ -22,6 +22,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "hardware/sync.h"
@@ -39,17 +40,20 @@
 
 #define TICK_MS 4
 #define CONNECT_MS 25000u
-#define RING (1u << 14)		/* frames (stereo): 512 ms at 32 kHz, 341 ms at 48 kHz */
-#define RING_MASK (RING - 1)
-#define PREBUF_MS 150		/* sound gathered before sending starts */
-#define REBUF_MS 80		/* again after running out */
-#define MAX_LAG_MS 300		/* more waiting than this: the oldest is dropped
-				 * (the ring holds 341 ms at 48 kHz) */
+#define RING (1u << 13)		/* frames (stereo, 32 KB, taken when Bluetooth is first
+				 * switched on): 256 ms at 32 kHz, 186 at 44.1, 170 at 48 */
+static uint32_t ring_n = RING, ring_mask = RING - 1;	/* 16 KB if 32 will not fit */
+#define PREBUF_MS 100		/* sound gathered before sending starts */
+#define REBUF_MS 60		/* again after running out */
+#define MAX_LAG_MS 150		/* more waiting than this: the oldest is dropped
+				 * (the ring holds 170 ms at 48 kHz) */
 #define STORE 1024		/* one media packet */
 
 /* ---- state ---- */
 
 static int stack_up;
+static int held, held_streaming;	/* bt_hold: the ring given back for a module load */
+static int ring_alloc(void);
 static int hci_working;		/* BTstack's HCI is up (it stays up once it was) */
 static volatile int state = BT_OFF;
 static char msg[64] = "Off";
@@ -96,9 +100,10 @@ static uint32_t gaps, skips, packets;
 static uint32_t poll_last, poll_gap_cur, poll_gap_ms, wait_cur, wait_ms, ready_t, pk_last, pk_rate;
 
 /* the ring: core 1 writes head, core 0 (here) writes tail; free running */
-static uint32_t ring[RING];
+static uint32_t *ring;	/* RING frames, from the heap (XM/IT need the RAM when it is off) */
 static volatile uint32_t r_head, r_tail;
 static volatile uint32_t in_rate = 32000;
+static volatile int tap_silent;	/* the last buffer from core 1 was all zeros (nothing playing) */
 
 /* resampler */
 static int16_t cur_l, cur_r, nxt_l, nxt_r;
@@ -233,20 +238,28 @@ static void unlock(void) {}
 
 static void __not_in_flash_func(bt_tap)(const int16_t *lr, int frames, uint32_t rate)
 {
-	uint32_t h = r_head, room = RING - 1 - (h - r_tail);
+	uint32_t h = r_head, room = ring_n - 1 - (h - r_tail);
+	if (!ring)
+		return;
 	int i;
 	in_rate = rate;
+	{
+		int k, any = 0;
+		for (k = 0; k < 2 * frames; ++k)
+			any |= lr[k];
+		tap_silent = !any;
+	}
 	if ((uint32_t)frames > room)
 		frames = (int)room;	/* full: the newest is lost (sending stopped) */
 	for (i = 0; i < frames; ++i)
-		ring[(h + (uint32_t)i) & RING_MASK] = (uint16_t)lr[2 * i] | ((uint32_t)(uint16_t)lr[2 * i + 1] << 16);
+		ring[(h + (uint32_t)i) & ring_mask] = (uint16_t)lr[2 * i] | ((uint32_t)(uint16_t)lr[2 * i + 1] << 16);
 	__dmb();
 	r_head = h + (uint32_t)frames;
 }
 
 static inline void ring_pop(int16_t *l, int16_t *r)
 {
-	uint32_t v = ring[r_tail & RING_MASK];
+	uint32_t v = ring[r_tail & ring_mask];
 	*l = (int16_t)(v & 0xffff);
 	*r = (int16_t)(v >> 16);
 	r_tail = r_tail + 1;
@@ -319,7 +332,7 @@ static void pump(void)
 		enc_us = 0;
 		enc_t0 = now;
 	}
-	if (!streaming || ready || !enc)
+	if (!streaming || ready || !enc || !ring)
 		return;
 	lvl = r_head - r_tail;
 	if (prebuf) {
@@ -342,7 +355,8 @@ static void pump(void)
 		uint32_t t0;
 		if (need_in(step, n) > lvl) {
 			if (lvl < 4 && !st_frames) {	/* nothing came: core 1 held, or behind */
-				gaps++;
+				if (!tap_silent)	/* running short of silence is not heard */
+					gaps++;
 				prebuf = 2;
 			}
 			break;
@@ -766,16 +780,27 @@ static void a2dp_handler(uint8_t type, uint16_t ch, uint8_t *ev, uint16_t size)
 		     (unsigned long)in_rate);
 		if (a2dp_subevent_stream_started_get_a2dp_cid(ev) != cid)
 			break;
+		if (!held && !ring_alloc()) {	/* a big module took the RAM */
+			blog("no RAM for the sound buffer");
+			say("Not enough RAM for Bluetooth with this module: the speaker");
+			user_off = 1;
+			a2dp_source_disconnect(cid);
+			break;
+		}
 		stream_reset();
 		rtp_ts = 0;
 		gaps = skips = packets = 0;
-		streaming = 1;
 		state = BT_STREAMING;
+		if (held)	/* a module is loading: the sound goes on after (bt_hold) */
+			held_streaming = 1;
+		else
+			streaming = 1;
 		btstack_run_loop_remove_timer(&tick);
 		btstack_run_loop_set_timer(&tick, TICK_MS);
 		btstack_run_loop_add_timer(&tick);
 		user_off = 0;
-		audio_set_tap(bt_tap);
+		if (!held)
+			audio_set_tap(bt_tap);
 		say("Playing through Bluetooth");
 		if ((i = key_find(peer)) >= 0) {
 			if (!keys[i].name[0] && peer_name[0])
@@ -828,12 +853,72 @@ static void a2dp_handler(uint8_t type, uint16_t ch, uint8_t *ev, uint16_t size)
 
 /* ---- the API (main loop) ---- */
 
+/* the ring: 32 KB, or 16 KB when that will not fit.  Only with RAM to
+ * spare after it: code here and in the radio driver does not all cope
+ * with a malloc that fails (a hang), so the last KBs are never taken. */
+#define RAM_SPARE (24 * 1024)
+void heap_free(uint32_t *total, uint32_t *largest);	/* main.c */
+
+static int ring_alloc(void)
+{
+	uint32_t tot, big;
+	if (ring)
+		return 1;
+	heap_free(&tot, &big);
+	for (ring_n = RING; ring_n >= RING / 2; ring_n /= 2)
+		if (big >= ring_n * sizeof(uint32_t) + RAM_SPARE &&
+		    (ring = malloc(ring_n * sizeof(uint32_t))) != NULL) {
+			ring_mask = ring_n - 1;
+			return 1;
+		}
+	ring_n = RING;
+	return 0;
+}
+
+/* Loading an XM or IT module needs every KB at its peak: the ring is
+ * given back meanwhile (the headphones hear nothing, as they would
+ * anyway between tunes) and taken again after (held: above). */
+
+void bt_hold(int on)
+{
+	if (on && !held) {
+		held = 1;
+		held_streaming = streaming;
+		if (streaming) {
+			audio_set_tap(NULL);
+			streaming = 0;
+			sleep_ms(2);	/* core 1 out of bt_tap (one buffer is 23 ms or more) */
+		}
+		r_tail = r_head;
+		/* core 1 has let go (audio_set_source waits for it before a load) */
+		free(ring);
+		ring = NULL;
+	} else if (!on && held) {
+		held = 0;
+		if (!ring_alloc()) {
+			if (held_streaming) {
+				blog("no RAM left for the sound buffer");
+				say("Not enough RAM for Bluetooth with this module: the speaker");
+				stream_off();
+			}
+			return;
+		}
+		if (held_streaming && state == BT_STREAMING) {
+			stream_reset();
+			streaming = 1;
+			audio_set_tap(bt_tap);
+		}
+	}
+}
+
 /* BTstack and the radio, set up once: after that, Bluetooth on and off
  * is only BTstack's power (as PicoC64 does; taking the radio down again
  * after Bluetooth has run crashed) */
 static int setup(void)
 {
 	avdtp_stream_endpoint_t *ep;
+	if (!ring_alloc())
+		return -2;
 	step(2, "radio chip driver");
 	/* as 0.13.3, which worked: worldwide here; FTP mode gives Wi-Fi its
 	 * own country= when it shares the radio (ftp_net.c) */
@@ -884,12 +969,13 @@ static int setup(void)
 
 int bt_start(const uint8_t *to, int to_last)
 {
+	int r;
 	if (state != BT_OFF && state != BT_FAILED)
 		return 0;
 	step(1, "reading the keys");
 	keys_load();
-	if (!stack_up && setup()) {
-		say("The radio chip did not start");
+	if (!stack_up && (r = setup()) != 0) {
+		say(r == -2 ? "Not enough RAM free for Bluetooth (stop the tune first)" : "The radio chip did not start");
 		state = BT_FAILED;
 		return -1;
 	}

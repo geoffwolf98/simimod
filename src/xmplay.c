@@ -52,7 +52,9 @@ static int start(int r, uint32_t rate)
 	if (r < 0) {
 		xmp_free_context(ctx);
 		ctx = NULL;
-		return r == -XMP_ERROR_SYSTEM ? ZW_ENOMEM : ZW_EFORMAT;
+		/* a loader that fails part way (XMP_ERROR_LOAD) has most often run
+		 * out of memory: libxmp's loaders do not tell the two apart */
+		return r == -XMP_ERROR_SYSTEM ? ZW_ENOMEM : r == -XMP_ERROR_LOAD ? ZW_EIO : ZW_EFORMAT;
 	}
 	xmp_set_player(ctx, XMP_PLAYER_VOICES, XM_VOICES);
 	if (xmp_start_player(ctx, (int)rate, 0) < 0) {

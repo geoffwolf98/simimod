@@ -198,6 +198,7 @@ void *libxmp_sample_src_ctx;
 
 #define STREAM_MIN   16384
 #define STREAM_CHUNK 32768	/* one IT compression block, 8 or 16 bit */
+#define STREAM_CHUNK_READ 4096	/* simimod: plain reads need no more (less RAM at a load's peak) */
 
 /* 1: not streamed (do it the usual way), 0 done, -1 failed */
 static int load_sample_stream(HIO_HANDLE *f, int flags, struct xmp_sample *xxs,
@@ -205,6 +206,7 @@ static int load_sample_stream(HIO_HANDLE *f, int flags, struct xmp_sample *xxs,
 {
 	uint8 *buf, *blk, g[8], e[16];
 	int is16 = xxs->flg & XMP_SAMPLE_16BIT;
+	int chunk = (flags & SAMPLE_FLAG_NOLOAD) ? STREAM_CHUNK : STREAM_CHUNK_READ;
 	int done = 0, i, err = 0;
 	uint16 acc16 = 0;
 	uint8 acc8 = 0;
@@ -212,7 +214,7 @@ static int load_sample_stream(HIO_HANDLE *f, int flags, struct xmp_sample *xxs,
 	if (libxmp_stream_open == NULL || (xxs->flg & XMP_SAMPLE_STEREO) ||
 	    bytelen < STREAM_MIN || (flags & SAMPLE_FLAG_NOLOAD && libxmp_sample_src == NULL))
 		return 1;
-	buf = (uint8 *) malloc(STREAM_CHUNK);
+	buf = (uint8 *) malloc(chunk);
 	if (buf == NULL)
 		return 1;
 	blk = (uint8 *) libxmp_stream_open(bytelen + extralen + 4);
@@ -221,7 +223,7 @@ static int load_sample_stream(HIO_HANDLE *f, int flags, struct xmp_sample *xxs,
 		return 1;
 	}
 	while (done < bytelen) {
-		int n = bytelen - done < STREAM_CHUNK ? bytelen - done : STREAM_CHUNK;
+		int n = bytelen - done < chunk ? bytelen - done : chunk;
 		if (flags & SAMPLE_FLAG_NOLOAD) {
 			memset(buf, 0, n);
 			libxmp_sample_src(libxmp_sample_src_ctx, buf, n);
