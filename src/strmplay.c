@@ -14,6 +14,7 @@
 void sm_drmp3_reposition(drmp3 *p, drmp3_uint64 byte, drmp3_uint64 frame);
 
 #define MAX_RATE  48000
+#define MAX_HALF  96000			/* 48001..96000 Hz: halved (see halve) */
 #define MAX_CH    8
 #define TMP_F     512			/* frames decoded at a time */
 #define NEED_WAV  16384			/* bytes waiting before a decode */
@@ -35,6 +36,22 @@ static volatile uint32_t starved;
 static volatile int ended;
 static size_t need;
 static char title[96], artist[96], format[64];
+
+/* ---- 88.2/96 kHz: halved to 44.1/48 kHz ----
+ * A 39-tap half-band low-pass (Kaiser windowed sinc, beta 6; designed
+ * with scipy.signal.firwin), then every other frame kept.  Flat to
+ * 0.1 dB up to 20 kHz, down 38 dB at 28 kHz and 65 dB past 30 kHz.
+ * Half-band: every other tap is 0, and the middle one is 1/2, so 10
+ * multiplies per channel per frame out.  Q15, the taps sum to 1. */
+#define HB_TAPS 39
+#define HB_HIST (HB_TAPS - 1)		/* frames kept from the last call */
+static const int16_t hb[10] = {		/* taps 0, 2, .. 18 (= 38, 36, .. 20) */
+	-8, 35, -89, 187, -349, 606, -1015, 1721, -3246, 10350
+};
+static int dec = 1;			/* 2: halving */
+static int16_t *hw;			/* stereo: HB_HIST + TMP_F frames */
+static int16_t *hout;			/* stereo: TMP_F / 2 + 1 frames */
+static int hph;				/* 1: the next frame in makes one out */
 
 /* ---- the io as each library wants it (same shapes for all three) ---- */
 
@@ -213,6 +230,11 @@ void strm_close(void)
 	}
 	free(tmp);
 	tmp = NULL;
+	free(hw);
+	hw = NULL;
+	free(hout);
+	hout = NULL;
+	dec = 1;
 	type = -1;
 }
 
@@ -304,31 +326,95 @@ int strm_open(int t, const strm_io_t *i)
 		return ZW_EFORMAT;
 	}
 	if (rate > MAX_RATE) {
-		strm_close();
-		return ZW_EUNSUPPORTED;
+		if (rate > MAX_HALF || t == STRM_MP3) {
+			strm_close();
+			return ZW_EUNSUPPORTED;
+		}
+		dec = 2;
+		khz(k, sizeof(k), rate / 2);
+		snprintf(format + strlen(format), sizeof(format) - strlen(format), ", to %s", k);
 	}
 	tmp = malloc((size_t)TMP_F * chans * sizeof(int16_t));
-	if (!tmp) {
+	if (dec == 2) {
+		hw = calloc((size_t)(HB_HIST + TMP_F) * 2, sizeof(int16_t));
+		hout = malloc((size_t)(TMP_F / 2 + 1) * 2 * sizeof(int16_t));
+		hph = 0;
+	}
+	if (!tmp || (dec == 2 && (!hw || !hout))) {
 		strm_close();
 		return ZW_ENOMEM;
 	}
 	return ZW_OK;
 }
 
-uint32_t strm_rate(void) { return rate; }
+uint32_t strm_rate(void) { return rate / dec; }	/* what it plays at */
+int strm_halved(void) { return dec == 2; }
 
 /* ---- playing (core 1) ---- */
 
-static int decode(void)
+static int read_frames(int16_t *d)
 {
 	uint64_t n = 0;
 	if (type == STRM_WAV)
-		n = drwav_read_pcm_frames_s16(wav, TMP_F, tmp);
+		n = drwav_read_pcm_frames_s16(wav, TMP_F, d);
 	else if (type == STRM_FLAC)
-		n = drflac_read_pcm_frames_s16(flac, TMP_F, tmp);
+		n = drflac_read_pcm_frames_s16(flac, TMP_F, d);
 	else if (type == STRM_MP3)
-		n = drmp3_read_pcm_frames_s16(mp3, TMP_F, tmp);
+		n = drmp3_read_pcm_frames_s16(mp3, TMP_F, d);
 	return (int)n;
+}
+
+/* n new stereo frames at hw + HB_HIST into hout; the frames out */
+#ifdef SIMIMOD_PICO
+__attribute__((section(".time_critical.strmh"), noinline))
+#endif
+static int halve(int n)
+{
+	const int16_t *x = hw;		/* x[0] is the oldest frame the taps reach */
+	int16_t *o = hout;
+	int i, m = 0;
+	for (i = 0; i < n; ++i, x += 2) {
+		int c;
+		if (!(hph ^= 1))
+			continue;
+		for (c = 0; c < 2; ++c) {
+			const int16_t *a = x + c, *b = x + c + 2 * HB_HIST;
+			int32_t acc = (int32_t)a[2 * 19] << 14;	/* the middle: 1/2 */
+			int j;
+			for (j = 0; j < 10; ++j, a += 4, b -= 4)
+				acc += hb[j] * ((int32_t)*a + *b);
+			acc = (acc + 16384) >> 15;
+			o[c] = (int16_t)(acc > 32767 ? 32767 : acc < -32768 ? -32768 : acc);
+		}
+		o += 2;
+		++m;
+	}
+	memmove(hw, hw + 2 * n, (size_t)HB_HIST * 4);	/* the newest are the history */
+	return m;
+}
+
+/* frames into tmp (or hout, halving); 0 or less at the end or dry */
+static int decode(void)
+{
+	int n, m;
+	if (dec == 1)
+		return read_frames(tmp);
+	do {
+		int16_t *w = hw + 2 * HB_HIST;
+		n = read_frames(chans == 2 ? w : tmp);
+		if (n <= 0)
+			return n;
+		if (chans != 2) {
+			const int16_t *s = tmp;
+			int j;
+			for (j = 0; j < n; ++j, s += chans, w += 2) {
+				w[0] = s[0];
+				w[1] = chans == 1 ? s[0] : s[1];
+			}
+		}
+		m = halve(n);
+	} while (!m);
+	return m;
 }
 
 #ifdef SIMIMOD_PICO	/* from RAM, as the other players' inner loops */
@@ -338,7 +424,7 @@ void strm_render(void *ctx, int16_t *lr, int frames)
 {
 	(void)ctx;
 	while (frames > 0) {
-		int n, j;
+		int n, j, ch;
 		const int16_t *s;
 		if (tmp_at == tmp_n) {
 			if (type < 0 || ended) {
@@ -366,17 +452,18 @@ void strm_render(void *ctx, int16_t *lr, int frames)
 			}
 		}
 		n = tmp_n - tmp_at < frames ? tmp_n - tmp_at : frames;
-		s = tmp + (size_t)tmp_at * chans;
-		if (chans == 1) {
+		ch = dec == 2 ? 2 : chans;
+		s = (dec == 2 ? hout : tmp) + (size_t)tmp_at * ch;
+		if (ch == 1) {
 			for (j = 0; j < n; ++j) {
 				lr[0] = lr[1] = s[j];
 				lr += 2;
 			}
-		} else if (chans == 2) {
+		} else if (ch == 2) {
 			memcpy(lr, s, (size_t)n * 4);
 			lr += 2 * n;
 		} else {
-			for (j = 0; j < n; ++j, s += chans) {	/* the front pair */
+			for (j = 0; j < n; ++j, s += ch) {	/* the front pair */
 				lr[0] = s[0];
 				lr[1] = s[1];
 				lr += 2;
@@ -415,9 +502,13 @@ int strm_seek_ms(uint32_t ms)
 	}
 	if (!ok)
 		return -1;
-	played = f;
+	played = f / dec;
 	tmp_n = tmp_at = 0;
 	ended = 0;
+	if (dec == 2) {	/* the history is from elsewhere in the file */
+		memset(hw, 0, (size_t)HB_HIST * 4);
+		hph = 0;
+	}
 	return 0;
 }
 
@@ -431,7 +522,7 @@ void strm_info(strm_info_t *si)
 	strcpy(si->title, title);
 	strcpy(si->artist, artist);
 	strcpy(si->format, format);
-	si->played_ms = rate ? (uint32_t)(played * 1000 / rate) : 0;
+	si->played_ms = rate ? (uint32_t)(played * dec * 1000 / rate) : 0;
 	si->length_ms = rate ? (uint32_t)(total * 1000 / rate) : 0;
 	si->starved = starved;
 	si->ended = ended;

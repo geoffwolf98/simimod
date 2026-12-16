@@ -13,11 +13,13 @@
 #include "audio.h"
 
 #define RING (64u * 1024u)	/* a power of two */
+#define RING_HI (128u * 1024u)	/* 88.2/96 kHz files, if it can be had */
 #define FEED_MAX (24u * 1024u)	/* most read in one call, so keys stay quick */
 
 static FIL sf;
 static int open_;
 static uint8_t *ring;
+static uint32_t ring_sz = RING;	/* RING or RING_HI */
 /* written by core 0 (head) and core 1 (tail) only; free-running counts */
 static volatile uint32_t head, tail;
 static int direct;		/* core 0 reads the file itself (open, seek) */
@@ -43,10 +45,10 @@ static size_t io_read(void *ud, void *dst, size_t n)
 		if (n > a)
 			n = a;
 		k = (uint32_t)n;
-		first = RING - (t & (RING - 1));
+		first = ring_sz - (t & (ring_sz - 1));
 		if (first > k)
 			first = k;
-		memcpy(dst, ring + (t & (RING - 1)), first);
+		memcpy(dst, ring + (t & (ring_sz - 1)), first);
 		memcpy((uint8_t *)dst + first, ring, k - first);
 		__atomic_store_n(&tail, t + k, __ATOMIC_RELEASE);
 		return n;
@@ -92,11 +94,11 @@ void strmio_feed(void)
 	if (!open_ || direct || !ring)
 		return;
 	while (fed < fsize && done < FEED_MAX) {
-		uint32_t free_ = RING - avail(), h = head, at = h & (RING - 1), k;
+		uint32_t free_ = ring_sz - avail(), h = head, at = h & (ring_sz - 1), k;
 		UINT got = 0;
 		if (free_ < 4096)
 			break;
-		k = RING - at;	/* up to the end of the ring */
+		k = ring_sz - at;	/* up to the end of the ring */
 		if (k > free_)
 			k = free_;
 		if (k > 8192)
@@ -139,6 +141,7 @@ int strmio_open(const char *path, int type)
 	strm_io_t io;
 	int r;
 	strmio_close();
+	ring_sz = RING;
 	ring = malloc(RING);
 	if (!ring)
 		return ZW_ENOMEM;
@@ -160,6 +163,21 @@ int strmio_open(const char *path, int type)
 	if (r) {
 		strmio_close();
 		return r;
+	}
+	if (strm_halved()) {	/* twice the bytes a second: a longer ring */
+		uint8_t *big;
+		free(ring);
+		big = malloc(RING_HI);
+		if (big) {
+			ring = big;
+			ring_sz = RING_HI;
+		} else {
+			ring = malloc(RING);	/* just freed, so there */
+			if (!ring) {
+				strmio_close();
+				return ZW_ENOMEM;
+			}
+		}
 	}
 	to_ring();
 	return ZW_OK;

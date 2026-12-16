@@ -5,10 +5,18 @@ or 2 W: tracker modules (.MOD, .S3M, .XM, .IT), C64 SID tunes (.SID),
 MIDI files (.MID) and recordings (.MP3, .FLAC, .WAV) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.13.16 (16 Dec 2026).
+Version 0.13.17 (16 Dec 2026).
 
 ## Changes
 
+* 0.13.17: FLAC and WAV at 88.2 and 96 kHz play, halved to 44.1 and
+  48 kHz on core 1 by a 39-tap half-band filter (flat to 0.1 dB up to
+  20 kHz, 66 dB down past 30 kHz). The format line says so ("96 kHz
+  stereo, to 48 kHz"). They get a 128 KB card buffer if there is room
+  (64 KB otherwise), as they need twice the bytes a second. Files at
+  48 kHz and below go the same way as before (checked bit for bit on
+  FLAC, MP3 and WAV); over 96 kHz (176.4, 192) still do not play, and
+  now say "convert to 48 kHz".
 * 0.13.16: Switching Bluetooth on after _mercury.xm (17 KB left) hung
   the keyboard side (the music played on): a malloc failed in code that
   does not check. Bluetooth now only takes its sound buffer with 24 KB
@@ -567,7 +575,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.13.16.uf2
+    cp build-pico/simimod.uf2 simimod-0.13.17.uf2
 
 PC test (any Linux with gcc):
 

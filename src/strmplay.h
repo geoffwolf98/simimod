@@ -24,10 +24,12 @@ typedef struct strm_io {
 	void *ud;
 } strm_io_t;
 
-/* 0 ok, ZW_EFORMAT, ZW_ENOMEM, ZW_EUNSUPPORTED (over 48 kHz) */
+/* 0 ok, ZW_EFORMAT, ZW_ENOMEM, ZW_EUNSUPPORTED (over 96 kHz, or an
+ * MP3 over 48 kHz).  48.001 to 96 kHz plays halved (strm_halved). */
 int strm_open(int type, const strm_io_t *io);
 void strm_close(void);
-uint32_t strm_rate(void);		/* the file's sample rate */
+uint32_t strm_rate(void);		/* the rate it plays at */
+int strm_halved(void);			/* 1: the file is at twice strm_rate */
 void strm_render(void *ctx, int16_t *lr, int frames);	/* an audio_source_t */
 /* core 0, not playing, io reading directly: 0 ok */
 int strm_seek_ms(uint32_t ms);

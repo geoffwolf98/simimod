@@ -1720,7 +1720,7 @@ static int play_entry(int i)
 		r = strm_start(path, strm_kind(e->name));
 		if (r < 0) {
 			snprintf(status, sizeof(status), r == ZW_ENOMEM ? "%s: not enough memory" :
-				 r == ZW_EUNSUPPORTED ? "%s: over 48 kHz, not played" :
+				 r == ZW_EUNSUPPORTED ? "%s: over 96 kHz, convert to 48 kHz" :
 				 r == ZW_ENOTFOUND ? "%s: cannot open" : "%s: not a file it can play", e->name);
 			return -1;
 		}
