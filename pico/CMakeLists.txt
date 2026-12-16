@@ -38,6 +38,15 @@ target_compile_definitions(simimod PRIVATE PICO_STACK_SIZE=0x1000 PICO_CORE1_STA
 # core 0's stack is 4 KB (all of SCRATCH_Y): libxmp's loaders run on a bigger one (main.c)
 target_link_libraries(simimod pico_stdlib pico_multicore pico_flash pico_cyw43_arch_lwip_poll hardware_spi hardware_pio hardware_i2c hardware_pwm
 	hardware_dma hardware_watchdog)
+# Bluetooth headphones (A2DP, BTstack): on by default; -DSIMIMOD_BLUETOOTH=OFF leaves it out
+option(SIMIMOD_BLUETOOTH "Bluetooth headphones (BTstack A2DP source)" ON)
+if(SIMIMOD_BLUETOOTH)
+	target_sources(simimod PRIVATE bt.c)
+	target_compile_definitions(simimod PRIVATE SIMIMOD_BT=1)
+	target_link_libraries(simimod pico_btstack_base pico_btstack_classic pico_btstack_sbc_encoder
+		pico_btstack_run_loop_async_context pico_btstack_hci_transport_cyw43)
+	set_source_files_properties(bt.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+endif()
 pico_enable_stdio_usb(simimod 0)
 pico_enable_stdio_uart(simimod 0)
 pico_add_extra_outputs(simimod)

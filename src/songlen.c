@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "songlen.h"
-#include "md5.h"
+#include "sm_md5.h"
 
 #define CHUNK 4096
 #define LINE_MAX_LEN 4096	/* a tune with many subtunes has a long line */

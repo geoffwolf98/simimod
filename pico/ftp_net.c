@@ -282,19 +282,56 @@ static int server_start(void)
 
 /* ---- Wi-Fi ---- */
 
-int ftpnet_start(const char *ssid, const char *wpass, const char *user, const char *pass)
+/* Joining: a first scan often misses the network (a weak signal, or the
+ * chip's time shared with Bluetooth), so after a failure or 15 s with no
+ * answer it leaves and tries again, for up to 45 s in all (as PicoC64) */
+static uint32_t join_start, join_try;
+static char j_ssid[64], j_pass[64];
+#define JOIN_MS 45000
+#define TRY_MS 15000
+
+static int join(void)
+{
+	join_try = to_ms_since_boot(get_absolute_time());
+	return cyw43_arch_wifi_connect_async(j_ssid, j_pass[0] ? j_pass : NULL,
+					     j_pass[0] ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN);
+}
+
+static void settle(void)	/* let the chip finish what it was doing (100 ms) */
+{
+	int i;
+	for (i = 0; i < 20; ++i) {
+		cyw43_arch_poll();
+		sleep_ms(5);
+	}
+}
+
+static int owns_radio;	/* we set cyw43_arch up (not Bluetooth before us) */
+
+int ftpnet_start(const char *ssid, const char *wpass, const char *user, const char *pass, uint32_t country,
+		 int shared)
 {
 	snprintf(s_user, sizeof(s_user), "%s", user);
 	snprintf(s_pass, sizeof(s_pass), "%s", pass);
+	snprintf(j_ssid, sizeof(j_ssid), "%s", ssid);
+	snprintf(j_pass, sizeof(j_pass), "%s", wpass ? wpass : "");
 	ipstr[0] = 0;
 	state = FTPNET_CONNECTING;
-	if (cyw43_arch_init_with_country(CYW43_COUNTRY_UK)) {
+	join_start = to_ms_since_boot(get_absolute_time());
+	owns_radio = !shared;
+	if (!shared && cyw43_arch_init_with_country(country)) {
 		state = FTPNET_ERR_INIT;
 		return -1;
 	}
 	wifi_on = 1;
-	cyw43_arch_enable_sta_mode();
-	if (cyw43_arch_wifi_connect_async(ssid, wpass, CYW43_AUTH_WPA2_MIXED_PSK)) {
+	if (shared)	/* the radio was set up by Bluetooth (worldwide): our country here */
+		cyw43_wifi_set_up(&cyw43_state, CYW43_ITF_STA, true, country);
+	else
+		cyw43_arch_enable_sta_mode();
+	/* no Wi-Fi power saving while FTP is open: with it, and Bluetooth on
+	 * the same chip, joining and transfers suffered (PicoC64 does this) */
+	cyw43_wifi_pm(&cyw43_state, CYW43_PERFORMANCE_PM);
+	if (join()) {
 		state = FTPNET_ERR_WIFI;
 		return -1;
 	}
@@ -312,10 +349,19 @@ int ftpnet_poll(void)
 			state = server_start() == 0 ? FTPNET_UP : FTPNET_ERR_LISTEN;
 		else if (ls == CYW43_LINK_BADAUTH)
 			state = FTPNET_ERR_AUTH;
-		else if (ls == CYW43_LINK_NONET)
-			state = FTPNET_ERR_NONET;
-		else if (ls == CYW43_LINK_FAIL)
-			state = FTPNET_ERR_WIFI;
+		else {
+			uint32_t now = to_ms_since_boot(get_absolute_time());
+			int failed = ls == CYW43_LINK_FAIL || ls == CYW43_LINK_NONET;
+			if (failed || now - join_try >= TRY_MS) {
+				if (now - join_start >= JOIN_MS) {
+					state = ls == CYW43_LINK_NONET ? FTPNET_ERR_NONET : FTPNET_ERR_WIFI;
+				} else {	/* leave, then try again */
+					cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+					settle();
+					join();
+				}
+			}
+		}
 	}
 	if (ctrl_closing) {	/* after QUIT, once the reply is on its way */
 		ctrl_closing = 0;
@@ -341,8 +387,14 @@ void ftpnet_stop(void)
 		server_on = 0;
 	}
 	if (wifi_on) {
-		cyw43_arch_poll();
-		cyw43_arch_deinit();
+		settle();
+		if (owns_radio) {
+			cyw43_arch_deinit();
+		} else {	/* Bluetooth keeps the radio: Wi-Fi left, and asleep */
+			cyw43_arch_disable_sta_mode();
+			cyw43_wifi_pm(&cyw43_state, CYW43_DEFAULT_PM);
+			settle();
+		}
 		wifi_on = 0;
 	}
 	state = FTPNET_CONNECTING;

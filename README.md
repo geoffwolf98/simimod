@@ -5,10 +5,90 @@ or 2 W: tracker modules (.MOD, .S3M, .XM, .IT), C64 SID tunes (.SID),
 MIDI files (.MID) and recordings (.MP3, .FLAC, .WAV) from the SD card. Its screen, keyboard and SD card code comes
 from PicoWikiGuide.
 
-Version 0.12.1 (4 Dec 2026).
+Version 0.13.9 (16 Dec 2026).
 
 ## Changes
 
+* 0.13.9: After FTP mode, Bluetooth reconnected by itself but no sound
+  came; disconnecting and connecting again by hand cured it. Now
+  simimod does that itself: connected, sound waiting, and no packet
+  sent for 3 s, it disconnects and connects again (at most once in 20
+  s; counted as "restarts" on the Bluetooth page). Leaving FTP mode
+  also puts Wi-Fi back into power saving, so it sleeps beside
+  Bluetooth.
+* 0.13.8: FTP did not work after Bluetooth had been used. With the
+  chip shared with Bluetooth, the first try at joining often misses the
+  network, and simimod gave up at once. Now, as PicoC64 does: Wi-Fi
+  power saving off while FTP is open, and joining tries again (leave,
+  join) after a failure or 15 s without an answer, for up to 45 s; the
+  chip is given 100 ms to settle before Wi-Fi is switched off.
+* 0.13.7: Bluetooth off and on again left the chip not answering.
+  Off no longer powers BTstack down: it disconnects and stops any
+  search, and the chip waits idle, so on again is at once. The
+  Bluetooth page shows where the time goes while sound is going out:
+  packets sent a second against those needed, the longest wait between
+  two polls of the radio and the longest a packet waited to go. Up to
+  4 packets can be in the chip at once (was 3).
+* 0.13.6: Bluetooth searching and connecting no longer overlap. A
+  search keeps the radio busy in two parts (the inquiry, then reading
+  names one at a time); Enter during it used to start a connection
+  while a name was still being read, a search that timed out could
+  leave a late name answer that landed in the next search's list, and S
+  could start a new search before the old one had finished. Now
+  Enter during a search stops it and connects once the radio is free,
+  late answers are matched by address and dropped, and S waits for the
+  last search to finish. The radio is never polled inside itself.
+* 0.13.5: 0.13.4 broke the start (the chip never answered). Back to
+  0.13.3's start exactly: the radio set up with the worldwide rules,
+  and the radio not serviced during screen updates until sound is
+  going out. FTP mode, sharing the radio, gives Wi-Fi its own
+  `country=` instead. If the chip does not answer, the message says how
+  far BTstack got (HCI state).
+* 0.13.4: Bluetooth works (0.13.3), but switching it off crashed, and
+  the sound was choppy. Off is now only BTstack's power, as PicoC64
+  does: the radio stays set up once Bluetooth has run (it is set up
+  with `country=` from `config_ftp.conf`), and FTP mode shares it. The
+  choppy sound: the screen being sent held up Bluetooth, the waiting
+  sound went over the 200 ms limit and some was thrown away (the
+  "skips"); the radio is now serviced while the screen is sent, and the
+  limit is 300 ms (150 ms gathered at the start). The play screens
+  show the skips too.
+* 0.13.3: Bluetooth got past the set-up in 0.13.2 but the chip never
+  answered. The radio is now started as FTP mode and PicoC64 start it
+  (`cyw43_arch`, polled), with BTstack run from the main loop, instead
+  of a separate background context. A packet is encoded as soon as the
+  last one has gone. If the firmware does not load, it says so.
+* 0.13.2: Bluetooth still stopped in step 4 (BTstack set-up) on the
+  first test of 0.13.1. Step 4 is now kept in 11 parts, so after the
+  watchdog restart the list says "step 4.N", which shows the call. The
+  sending timer only runs while sound is going out. The watchdog is fed
+  while the main loop runs, so only a real hang restarts; a chip that
+  never answers gives up after 20 s with a message instead.
+* 0.13.1: Bluetooth hung while starting (0.13.0, first test): the
+  Bluetooth firmware was loaded with BTstack's lock held, which blocks
+  the radio's background work it waits for; now loaded without it, as
+  in the Pico SDK's examples. The Bluetooth page's lists moved off core
+  0's small stack. Starting shows each step on screen, with the
+  watchdog on: if it still hangs, simimod restarts by itself and says
+  at which step (and does not start Bluetooth by itself again).
+* 0.13.0: Bluetooth headphones and speakers (Pico 2 W): Shift+B,
+  S to search, Enter to connect; the music goes on through them
+  (A2DP, SBC at 44.1 or 48 kHz), and they are connected again at the
+  next start. Pairing keys are kept on the card
+  (`/SIMIMOD/BTKEYS.BIN`), never in flash. If the connection drops, the
+  music pauses rather than carrying on out of the speaker. See
+  "Bluetooth headphones". FTP mode: `country=` in `config_ftp.conf`
+  sets the Wi-Fi rules for where you are (it was always the UK); with
+  none, the worldwide set, which has no channels 12 and 13. If joining
+  fails, the screen says which country is in use. Joining gives up
+  after 30 s. The Shift+T page shows how much of core 0's stack has
+  never been used.
+* 0.12.2: RSIDs whose interrupt routine ends with JMP $EA7E (Rob
+  Hubbard's The Last V8) no longer run into empty ROM space after
+  every frame: any jump from the tune into $E000+ while the KERNAL is
+  banked in now ends the frame (cSID-light only knew $EA31 and $EA81).
+  The garbage run cost about 40% more CPU and could change the tune's
+  memory.
 * 0.12.1: SIDs whose init runs long now play (cSID-light stopped init
   after 100,000 instructions; Georg Feil's Synth Sample unpacks for
   139,000, and was silent): now 4 million. And the subtune count is read
@@ -220,6 +300,7 @@ Keys:
 | 0 or Space | stop |
 | Shift+M | back to the UF2 loader's menu |
 | Shift+F | FTP mode (Esc stops it) |
+| Shift+B | Bluetooth headphones (see "Bluetooth headphones") |
 | Shift+R | restart simimod |
 | Shift+O | switch off |
 | Shift+T | test the 8 MB PSRAM: speed, and all of it written and read back |
@@ -348,11 +429,61 @@ as TheKiwil's PicoCalc_FTP:
     ftp_user=FTP_Username
     ftp_password=FTP_Password
 
+Add `country=XX` with your two-letter country code (GB, US, DE, FR,
+JP ...; UK works too) for that country's Wi-Fi channels. Without it
+the radio uses the worldwide rules, which leave out channels 12 and
+13: a router on one of those is not found. The FTP screen shows which
+rules are in use.
+
 Use any FTP client (FileZilla, WinSCP, `lftp`, `curl`) in passive mode
 (the usual default) on port 21; data ports are 21000 to 21009. Active
 mode is not supported. Transfers are always binary, so files arrive
 exactly as sent. Plain FTP sends the password unencrypted: use it on
 your own network. Writing to the card is slower than reading.
+
+## Bluetooth headphones
+
+On a Pico 2 W, simimod can play through Bluetooth headphones or a
+Bluetooth speaker (A2DP). Shift+B opens the Bluetooth page; the music
+keeps playing while it is open.
+
+| Key | Does |
+|---|---|
+| o | radio on / off |
+| S | search (put the headphones in pairing mode first; about 7 s, then the names) |
+| Up / Down | choose |
+| Enter | connect to the one chosen (switches the radio on if needed; during a search, stops it first) |
+| D | disconnect: back to the speaker |
+| X | forget the paired one chosen |
+| + / - | volume |
+| Esc, Shift+B | back (Bluetooth stays on) |
+
+Once connected, simimod reconnects to the same headphones at the next
+start (`bluetooth=1` in `SIMIMOD.CFG`); D or o stops that. Once
+Bluetooth has been on, the radio chip stays set up until simimod is
+restarted (o disconnects and leaves it idle). Up to 4
+paired headphones are remembered in `/SIMIMOD/BTKEYS.BIN` (delete the
+file to forget them all). FTP mode switches Bluetooth off while it
+runs (one radio), and on again afterwards.
+
+The page shows the rate (44.1 or 48 kHz, as the headphones choose),
+the SBC bitpool, how much of core 0 the encoder takes, how much sound
+is waiting, and two counts: gaps (sending ran out of sound: a gap was
+heard) and skips (sending fell behind and old sound was dropped). The
+play screens show the encoder's share and the gaps too. Bluetooth adds
+about 0.2 s of delay, as it does everywhere.
+
+How it works: core 1 renders exactly as before; each buffer, after the
+volume, goes into a ring (about half a second) instead of to the speaker (which stays
+quiet). BTstack runs on core 0 from the main loop (the radio is polled
+every 2 ms while Bluetooth is on, as PicoC64 does), takes
+the sound out of the ring, converts it to the headphones' rate (32 kHz
+to 44.1 kHz for the trackers, SID and MIDI; MP3 and FLAC at 44.1 kHz
+go through unchanged) and encodes it as SBC. Sending only what has
+arrived keeps the timing: the ring is filled at exactly the playing
+rate by the audio DMA timer, so there is no second clock to drift.
+
+Build without it: `cmake ... -DSIMIMOD_BLUETOOTH=OFF`.
 
 ## How the sound works
 
@@ -367,8 +498,9 @@ buffer that has just played by calling the current source
 
 ## Build
 
-Needs the Pico SDK 2.x (with its `lib/cyw43-driver` and `lib/lwip`
-submodules, for FTP mode: `git -C $PICO_SDK_PATH submodule update --init`)
+Needs the Pico SDK 2.x (with its `lib/cyw43-driver`, `lib/lwip` and
+`lib/btstack` submodules, for FTP mode and Bluetooth:
+`git -C $PICO_SDK_PATH submodule update --init`)
 and the Arm GCC toolchain.
 
     cd ~/CLAUDE/pico/simimod
@@ -376,7 +508,7 @@ and the Arm GCC toolchain.
     rm -rf build-pico
     cmake -S pico -B build-pico -DPICO_BOARD=pico2_w
     make -C build-pico -j
-    cp build-pico/simimod.uf2 simimod-0.12.1.uf2
+    cp build-pico/simimod.uf2 simimod-0.13.9.uf2
 
 PC test (any Linux with gcc):
 
@@ -393,12 +525,13 @@ PC test (any Linux with gcc):
 * `pico/`: the PicoCalc side: `main.c` (the app), `edit.c` (the
   editor's screens), `ui.h`, `audio.c` (PWM + DMA
   sound), `ftp_net.c` and `lwipopts.h` (Wi-Fi and TCP for FTP mode),
+  `bt.c` and `btstack_config.h` (Bluetooth headphones),
   `diskio_sd.c` (FatFs to the SD card), `sfflash.c` (the SoundFont in
   flash), and from PicoWikiGuide `lcd.c`, `kbd.c`, `sd.c`.
 * `src/`: code that does not touch the hardware: `ftpd.c` (the FTP
   server), `modedit.c` (editing a module in place), `midiplay.c` (.MID playback), `basicfont.c`, `modplay.c` (.MOD
   playback), `sidplay.c` (.SID playback), `songlen.c` (Songlengths.md5),
-  `md5.c`, `store.c` (whole files over FatFs), `lencache.c` (song
+  `md5.c` (`sm_md5.h`; renamed so BTstack's own `md5.h` is found), `store.c` (whole files over FatFs), `lencache.c` (song
   length cache), `tone.c` (test tones),
   and from PicoWikiGuide the fonts and
   drawing.
@@ -438,6 +571,12 @@ PC test (any Linux with gcc):
    undo.
 3. ZIP browsing (Deflate), with a chip format such as SAP or VGM.
 4. SoundFonts in PSRAM too (windows in TinySoundFont's mixer).
+5. FTP: limit password guesses (per connection, with a growing wait
+   between connections) and show failed logins on the FTP screen.
+   (Over-long command lines and paths are already refused.)
+6. A build option to leave out Wi-Fi (FTP mode) as well as Bluetooth.
+7. Bluetooth: the headphones' play/pause, next and volume buttons
+   (AVRCP).
 
 ## Credits
 
@@ -463,6 +602,12 @@ simimod is built on other people's work, with thanks:
 * The **Raspberry Pi Pico SDK**, **lwIP** (Adam Dunkels and others) and
   the **cyw43-driver** (Georg Robotics, Raspberry Pi) run the hardware
   and the Wi-Fi.
+* **BTstack** by BlueKitchen GmbH runs Bluetooth (under Raspberry Pi's
+  licence for the Pico 2 W); simimod's sending follows the order of its
+  `a2dp_source_demo.c`. The **SBC encoder** is Broadcom's, from Android
+  (Bluedroid, Apache 2.0), as shipped with BTstack.
+* **yashturkar's PicoPod** showed Bluetooth A2DP working on the
+  PicoCalc first (no code taken).
 * **ClockworkPi** documented the PicoCalc's screen and keyboard.
 * **libsidplayfp** showed how HVSC's song length fingerprint is made,
   and the **High Voltage SID Collection** keeps the song length list.

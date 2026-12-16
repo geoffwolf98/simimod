@@ -17,6 +17,8 @@ static uint32_t row_hash(const uint8_t *p)
 	return h;
 }
 
+void (*present_poll)(void);	/* called now and then while sending rows (Bluetooth) */
+
 void present_rows(const uint8_t *fb, uint32_t *shown, int *valid, const uint8_t level[4],
 		  void (*start)(int y0, int y1), void (*row)(const uint8_t *rgb), void (*end)(void))
 {
@@ -37,6 +39,8 @@ void present_rows(const uint8_t *fb, uint32_t *shown, int *valid, const uint8_t 
 		for (y = y0; y <= y1; ++y) {
 			ov_row_rgb(fb + y * SCREEN_STRIDE, y, level, line);
 			row(line);
+			if (present_poll && !(y & 31))
+				present_poll();
 		}
 		end();
 		for (y = y0; y <= y1; ++y)

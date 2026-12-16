@@ -35,6 +35,7 @@ static volatile int volume = AUDIO_VOL_UNITY / 2;	/* start quiet: small speakers
 static volatile uint8_t need[2];	/* buffer finished, wants refilling */
 static volatile uint32_t underruns;
 static volatile int peak_l, peak_r, load_pc;
+static volatile audio_tap_t tap;
 
 /* ------------------------------------------------------------------ */
 
@@ -60,6 +61,7 @@ static void __not_in_flash_func(fill)(int b)
 	audio_source_t fn = sp ? sp->fn : NULL;
 	void *ctx = sp ? sp->ctx : NULL;
 	int i, v = volume, pl = 0, pr = 0;
+	audio_tap_t tp = tap;
 	uint32_t t0 = time_us_32(), t;
 
 	if (fn)
@@ -79,6 +81,13 @@ static void __not_in_flash_func(fill)(int b)
 			pr = ar;
 		/* -32768..32767 -> 0..1023 */
 		buf[b][i] = ((uint32_t)((r + 32768) >> 6) << 16) | (uint32_t)((l + 32768) >> 6);
+		mix[2 * i] = (int16_t)l;
+		mix[2 * i + 1] = (int16_t)r;
+	}
+	if (tp) {
+		tp(mix, AUDIO_FRAMES, rate_set);
+		for (i = 0; i < AUDIO_FRAMES; ++i)
+			buf[b][i] = (PWM_MID << 16) | PWM_MID;
 	}
 	peak_l = pl;
 	peak_r = pr;
@@ -292,3 +301,5 @@ void audio_release(void)
 }
 
 int audio_load(void) { return load_pc; }
+
+void audio_set_tap(audio_tap_t fn) { tap = fn; }

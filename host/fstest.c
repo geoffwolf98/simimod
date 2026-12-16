@@ -9,7 +9,7 @@
 #include "zw.h"
 #include "ff.h"
 #include "store.h"
-#include "md5.h"
+#include "sm_md5.h"
 #include "songlen.h"
 #include "lencache.h"
 

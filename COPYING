@@ -43,7 +43,7 @@ Where simimod changed a file, the change is described at its top.
   its original author."
   Changed: single precision maths, waveform and filter tables, skipping
   ahead, one memory block, details for the screen, a longer limit
-  on init (4 million instructions), the subtune count set (see the top
+  on init (4 million instructions), the subtune count set, any jump into the KERNAL ends a frame (see the top
   of csid.c). csid_wf.h is made by tools/mkcsidwf.c from cSID's formula.
 
 * TinySoundFont (third_party/tsf)
@@ -96,9 +96,19 @@ Built with, not included in this repository:
 
 * Raspberry Pi Pico SDK (BSD 3-clause), Raspberry Pi Ltd.
 * lwIP TCP/IP stack (BSD 3-clause), Adam Dunkels and the lwIP authors.
-* cyw43-driver (Wi-Fi), Georg Robotics and Raspberry Pi: free to use
-  on Raspberry Pi's own chips (its LICENSE.RP). The Wi-Fi chip's
-  firmware comes into the UF2 through it, on the same terms.
+* cyw43-driver (Wi-Fi and Bluetooth), Georg Robotics and Raspberry Pi:
+  free to use on Raspberry Pi's own chips (its LICENSE.RP). The radio
+  chip's firmware comes into the UF2 through it, on the same terms.
+* BTstack (Bluetooth), BlueKitchen GmbH: in the Pico SDK under
+  Raspberry Pi's licence (pico_btstack/LICENSE.RP), which allows its use
+  with the Pico W and Pico 2 W and products made from them. Outside
+  that it is BlueKitchen's own licence (non-commercial use). So the
+  Bluetooth parts of a simimod UF2 are for Pico 2 W hardware; build with
+  -DSIMIMOD_BLUETOOTH=OFF to leave them out. pico/bt.c is simimod's
+  own code (0BSD) using BTstack's interface, in the order of its
+  example a2dp_source_demo.c.
+* SBC encoder (Bluedroid), Broadcom Corporation, Apache License 2.0,
+  from Android, shipped in BTstack's 3rd-party folder.
 
 
 Thanks for facts and formats (no code taken)
@@ -111,6 +121,8 @@ Thanks for facts and formats (no code taken)
 * The High Voltage SID Collection (HVSC): the Songlengths.md5 list.
 * TheKiwil's PicoCalc_FTP: the layout of config_ftp.conf, used here so
   both read the same file.
+* yashturkar's PicoPod (GPL-3.0): showed A2DP streaming working on the
+  PicoCalc; no code taken.
 * RFC 1321 (MD5), and the ProTracker, PSID, Standard MIDI File and
   SoundFont 2 formats.
 

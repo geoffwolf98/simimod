@@ -15,7 +15,7 @@
 #include "hardware/flash.h"
 #include "hardware/structs/qmi.h"
 #include "ff.h"
-#include "md5.h"
+#include "sm_md5.h"
 #include "audio.h"
 #include "sfflash.h"
 

@@ -18,6 +18,7 @@
 #include "lencache.h"
 #include "ftpd.h"
 #include "ftp_net.h"
+#include "cyw43_country.h"
 #include "midiplay.h"
 #include "sfflash.h"
 #include "ui.h"
@@ -38,8 +39,12 @@
 #include "psstore.h"
 #include "hardware/clocks.h"
 #include "sidplay.h"
-#include "md5.h"
+#include "sm_md5.h"
 #include "songlen.h"
+#include "present.h"
+#if SIMIMOD_BT
+#include "bt.h"
+#endif
 
 #define MUSIC_DIR  "/SIMIMOD"
 #define CFG_PATH   "/SIMIMOD/SIMIMOD.CFG"
@@ -89,6 +94,10 @@ static int tone_mode;			/* 0 off, else the key that started it */
 
 enum { S_LIST, S_PLAY };
 static int screen = S_LIST;
+#if SIMIMOD_BT
+static int bt_screen;		/* the Bluetooth page is showing (Shift+B) */
+static void draw_bt(void);
+#endif
 static uint8_t *file_data;		/* the file playing (heap) */
 static int mod_in_flash;		/* the module playing is in flash */
 static int play_type;			/* T_MOD, T_SID, T_MID, T_XM or T_STR */
@@ -128,6 +137,26 @@ static int strm_kind(const char *name)
 
 /* free heap: total and (roughly) the largest block, by trying */
 #include <malloc.h>
+/* core 0's 4 KB stack (interrupts use it too, Bluetooth's among them):
+ * filled with a pattern at start, so the part never written shows */
+#define STACK_FILL 0x5a5a5a5au
+extern uint32_t __StackBottom;
+static void __attribute__((noinline)) stack_paint(void)
+{
+	uint32_t *p = &__StackBottom, *sp = (uint32_t *)__builtin_frame_address(0) - 32;
+	while (p < sp)
+		*p++ = STACK_FILL;
+}
+
+static uint32_t stack_unused(void)
+{
+	const uint32_t *p = &__StackBottom;
+	uint32_t n = 0;
+	while (p[n] == STACK_FILL && n < 1024)
+		n++;
+	return n * 4;
+}
+
 void heap_free(uint32_t *total, uint32_t *largest)
 {
 	extern char __StackLimit, end;
@@ -190,6 +219,7 @@ static char cfg_font[128];	/* soundfont=NAME (in /SIMIMOD); empty: the first .sf
 static int font_chosen;		/* the MIDI font has been looked for this session */
 static uint32_t settings_changed;	/* when, 0 if saved */
 static int autoplay;		/* moving the cursor plays the file it lands on */
+static int bt_auto;		/* Bluetooth: connect to the last headphones at start */
 static int psram_ok;		/* the PSRAM answered and passed its check at boot */
 static int xm_in_psram;		/* the module playing has its samples there */
 static volatile uint32_t ps_bytes, ps_us;	/* PSRAM read while playing (core 1 counts) */
@@ -215,6 +245,8 @@ static void settings_load(void)
 			sid_limit_s = v;
 		else if (sscanf(p, "autoplay=%d", &v) == 1)
 			autoplay = v != 0;
+		else if (sscanf(p, "bluetooth=%d", &v) == 1)
+			bt_auto = v != 0;
 		else if (sscanf(p, "mod_blend=%d", &v) == 1) {
 			modplay_set_blend(v);
 			xmplay_set_blend(v);
@@ -234,8 +266,8 @@ static void settings_load(void)
 void settings_save(void)
 {
 	char b[256];
-	int n = snprintf(b, sizeof(b), "volume=%d\nsid_limit=%d\nmod_blend=%d\nautoplay=%d\n%s%s%s", audio_volume(),
-			 sid_limit_s, modplay_blend(), autoplay, cfg_font[0] ? "soundfont=" : "", cfg_font,
+	int n = snprintf(b, sizeof(b), "volume=%d\nsid_limit=%d\nmod_blend=%d\nautoplay=%d\nbluetooth=%d\n%s%s%s",
+			 audio_volume(), sid_limit_s, modplay_blend(), autoplay, bt_auto, cfg_font[0] ? "soundfont=" : "", cfg_font,
 			 cfg_font[0] ? "\n" : "");
 	store_write(CFG_PATH, b, (uint32_t)n);
 	settings_changed = 0;
@@ -337,6 +369,10 @@ void top_bar(void)
 	txt(4, 13, FONT_SMALLL, "simimod " SM_VERSION, WHITE);
 	snprintf(s, sizeof(s), "/%s", dir);
 	txt_fit(100, 13, FONT_SMALLL, s, SCREEN_W - (autoplay ? 190 : 150), WHITE);
+#if SIMIMOD_BT
+	if (bt_state() == BT_STREAMING)
+		txt_right(SCREEN_W - (battery >= 0 ? (autoplay ? 90 : 44) : (autoplay ? 44 : 4)), 13, FONT_SMALLL, "BT", WHITE);
+#endif
 	if (battery >= 0) {
 		snprintf(s, sizeof(s), "%s%d%%%s", autoplay ? "AUTO  " : "", battery & 0x7f, (battery & 0x80) ? "+" : "");
 		txt_right(SCREEN_W - 4, 13, FONT_SMALLL, s, WHITE);
@@ -354,6 +390,15 @@ void audio_panel(int y)
 	audio_levels(&l, &r);
 	snprintf(s, sizeof(s), "%lu Hz  vol %d/%d  core1 %d%%  clicks %lu", (unsigned long)audio_rate(),
 		 audio_volume(), AUDIO_VOL_MAX, audio_load(), (unsigned long)audio_underruns());
+#if SIMIMOD_BT
+	if (bt_state() == BT_STREAMING) {
+		bt_stats_t bs;
+		bt_stats(&bs);
+		snprintf(s, sizeof(s), "%lu Hz vol %d/%d core1 %d%% BT %d%% gap %lu skip %lu", (unsigned long)audio_rate(),
+			 audio_volume(), AUDIO_VOL_MAX, audio_load(), bs.load_pc, (unsigned long)bs.gaps,
+			 (unsigned long)bs.skips);
+	}
+#endif
 	txt(4, y + 14, FONT_SMALLL, s, BLACK);
 	txt(4, y + 30, FONT_SMALLL, "L", BLACK);
 	meter(16, y + 22, 130, l);
@@ -616,7 +661,10 @@ static const help_t help_list[] = {
 	{ "1 2 3 4", "test tones: both, left, right, 440/660 Hz" },
 	{ "0, Space", "stop" },
 	{ "+ / -", "volume" },
-	{ "Shift+F", "FTP mode (Esc stops it)" },
+	{ "Shift+F", "FTP mode (Esc stops it); country=XX in config_ftp.conf" },
+#if SIMIMOD_BT
+	{ "Shift+B", "Bluetooth headphones: S search, Enter connect" },
+#endif
 	{ "Shift+M", "the UF2 loader's menu" },
 	{ "Shift+R", "restart" },
 	{ "Shift+O", "switch off" },
@@ -635,6 +683,9 @@ static const help_t help_play[] = {
 	{ "Esc, Bksp", "the list (it keeps playing; >> marks it)" },
 	{ "+ / -", "volume" },
 	{ "Shift+F/M/R/O", "FTP, loader menu, restart, off" },
+#if SIMIMOD_BT
+	{ "Shift+B", "Bluetooth headphones" },
+#endif
 	{ "F5", "this page" },
 };
 
@@ -700,6 +751,13 @@ void draw(void)
 		lcd_present(fb);
 		return;
 	}
+#if SIMIMOD_BT
+	if (bt_screen) {
+		draw_bt();
+		lcd_present(fb);
+		return;
+	}
+#endif
 	if (screen == S_PLAY && playing >= 0) {
 		draw_play();
 		lcd_present(fb);
@@ -740,7 +798,7 @@ void draw(void)
 	/* keys */
 	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
 	txt(4, SCREEN_H - 20, FONT_SMALLL, "Enter play  A auto  S search  N/Shift+N next/prev  E edit", BLACK);
-	txt(4, SCREEN_H - 5, FONT_SMALLL, "Ctrl+N new  C check  1-4 tones  0 stop  Shift+F/R/O/M", BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, "Ctrl+N new  C check  1-4 tones  0 stop  Shift+F/B/R/O/M", BLACK);
 	lcd_present(fb);
 }
 
@@ -751,6 +809,9 @@ void draw(void)
 static void shut_down(const char *msg)
 {
 	stop_all();
+#if SIMIMOD_BT
+	bt_stop();	/* keys saved, radio off */
+#endif
 	if (settings_changed && card_ok)
 		settings_save();
 	strcpy(status, msg);
@@ -819,6 +880,41 @@ static int conf_get(const char *text, const char *key, char *out, size_t outlen)
 	return -1;
 }
 
+/* country=XX in config_ftp.conf: the Wi-Fi rules (channels, power) for
+ * where you are.  Not set: the CYW43's worldwide set, which leaves out
+ * channels 12 and 13 (allowed in the UK and most of Europe).  Only the
+ * codes the CYW43 firmware knows; UK is taken as GB. */
+static const char cc_known[] = "AUATBEBRCACLCNCOCZDKEEFIFRDEGRHKHUISINILITJPKELVLILTLUMYMTMXNLNZNGNO"
+			       "PEPHPLPTSGSKSIZAKRESSECHTWTHTRGBUS";
+static char cc_str[24];		/* what the FTP screen says about it */
+static int cc_set;		/* country= given and understood */
+
+static uint32_t conf_country(const char *conf)
+{
+	char v[16];
+	int i;
+	cc_set = 0;
+	if (conf_get(conf, "country", v, sizeof(v)) || !v[0]) {
+		strcpy(cc_str, "worldwide (no country=)");
+		return CYW43_COUNTRY_WORLDWIDE;
+	}
+	for (i = 0; v[i]; ++i)
+		if (v[i] >= 'a' && v[i] <= 'z')
+			v[i] -= 32;
+	if (!strcmp(v, "UK"))
+		strcpy(v, "GB");
+	if (strlen(v) == 2)
+		for (i = 0; cc_known[i]; i += 2)
+			if (cc_known[i] == v[0] && cc_known[i + 1] == v[1]) {
+				cc_set = 1;
+				snprintf(cc_str, sizeof(cc_str), "%s", v);
+				return CYW43_COUNTRY(v[0], v[1], 0);
+			}
+	snprintf(cc_str, sizeof(cc_str), "worldwide (%.4s unknown)", v);
+	return CYW43_COUNTRY_WORLDWIDE;
+}
+
+
 static void draw_ftp(int net, const char *ssid, const char *user, const char *pass)
 {
 	char s[160];
@@ -832,6 +928,9 @@ static void draw_ftp(int net, const char *ssid, const char *user, const char *pa
 	if (net == FTPNET_CONNECTING) {
 		snprintf(s, sizeof(s), "Joining %s...", ssid);
 		txt_fit(8, y, FONT_TEXTL, s, SCREEN_W - 16, BLACK);
+		y += 20;
+		snprintf(s, sizeof(s), "Country: %s", cc_str);
+		txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
 	} else if (net < 0) {
 		const char *why = net == FTPNET_ERR_AUTH ? "wrong Wi-Fi password" :
 				  net == FTPNET_ERR_NONET ? "network not found" :
@@ -841,6 +940,17 @@ static void draw_ftp(int net, const char *ssid, const char *user, const char *pa
 		txt_fit(8, y, FONT_TEXTL, s, SCREEN_W - 16, BLACK);
 		y += 20;
 		txt_fit(8, y, FONT_SMALLL, "Check " FTP_CONF " (ssid, password)", SCREEN_W - 16, BLACK);
+		if (net != FTPNET_ERR_AUTH && net != FTPNET_ERR_LISTEN) {
+			/* a router on channel 12 or 13 is not seen under the
+			 * worldwide rules */
+			y += 18;
+			snprintf(s, sizeof(s), "Country: %s", cc_str);
+			txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
+			y += 16;
+			txt_fit(8, y, FONT_SMALLL, cc_set ? "Is it right for where you are?"
+							  : "Add country=XX (e.g. GB): needed for channels 12-13",
+				SCREEN_W - 16, BLACK);
+		}
 	} else {
 		snprintf(s, sizeof(s), "ftp://%s", ftpnet_ip());
 		txt(8, y, FONT_TITLEL, s, BLACK);
@@ -896,7 +1006,12 @@ static void ftp_mode(void)
 	if (settings_changed)
 		settings_save();
 	screen = S_LIST;
-	ftpnet_start(ssid, wpass, user, pass);
+#if SIMIMOD_BT
+	bt_stop();	/* Wi-Fi or Bluetooth, not both */
+	ftpnet_start(ssid, wpass, user, pass, conf_country(conf), bt_radio_up());
+#else
+	ftpnet_start(ssid, wpass, user, pass, conf_country(conf), 0);
+#endif
 	drain_keys();
 	for (;;) {
 		uint32_t t = now_ms();
@@ -949,10 +1064,188 @@ out:
 	}
 	strcpy(status, "FTP stopped");
 	font_chosen = 0;	/* a new SoundFont may have come */
+#if SIMIMOD_BT
+	if (bt_auto && !off_after)
+		bt_start(NULL, 1);
+#endif
 	last_key_ms = now_ms();
 	if (off_after)
 		power_off();
 }
+
+/* ---- Bluetooth headphones (Shift+B) ---- */
+
+#if SIMIMOD_BT
+static void pause_toggle(void);
+static int bt_sel;
+static int bt_was;		/* bt_state() at the last look */
+
+static bt_dev_t bt_d[BT_MAX_KEYS + BT_MAX_FOUND];	/* not on the 4 KB stack */
+
+static void draw_bt(void)
+{
+	char s[160];
+	bt_dev_t *d = bt_d;
+	int n = bt_list(d, (int)ZW_COUNT(bt_d)), i, y = TOP_H + 22, st = bt_state();
+	bt_stats_t bs;
+	txt(8, y, FONT_TITLEL, "Bluetooth headphones", BLACK);
+	y += 20;
+	txt_fit(8, y, FONT_TEXTL, st == BT_OFF ? "Off (o: switch on)" : bt_msg(), SCREEN_W - 16, BLACK);
+	y += 16;
+	if (st == BT_STREAMING || st == BT_CONNECTING) {
+		snprintf(s, sizeof(s), "%s %s", st == BT_STREAMING ? "To:" : "Trying:", bt_peer());
+		txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
+	}
+	y += 14;
+	if (st == BT_STREAMING) {
+		bt_stats(&bs);
+		snprintf(s, sizeof(s), "%lu Hz SBC, bitpool %d, %d frames a packet, core 0 %d%%", (unsigned long)bs.rate,
+			 bs.bitpool, bs.frames, bs.load_pc);
+		txt_fit(8, y, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
+		snprintf(s, sizeof(s), "Waiting %lu ms gaps %lu skips %lu restarts %lu packets %lu stack %lu",
+			 (unsigned long)bs.buffered_ms, (unsigned long)bs.gaps, (unsigned long)bs.skips,
+			 (unsigned long)bs.redos, (unsigned long)bs.packets, (unsigned long)stack_unused());
+		txt_fit(8, y + 14, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
+		snprintf(s, sizeof(s), "Packets/s %lu (need %lu)  longest: poll gap %lu ms, send wait %lu ms",
+			 (unsigned long)bs.pk_rate, (unsigned long)bs.pk_need, (unsigned long)bs.poll_gap_ms,
+			 (unsigned long)bs.wait_ms);
+		txt_fit(8, y + 28, FONT_SMALLL, s, SCREEN_W - 16, BLACK);
+	}
+	y += 36;
+	if (bt_sel >= n)
+		bt_sel = n ? n - 1 : 0;
+	if (!n)
+		txt_fit(8, y + 15, FONT_SMALLL, "No headphones yet: S searches (pairing mode on them first)", SCREEN_W - 16, BLACK);
+	for (i = 0; i < n && i < 8; ++i) {
+		int ry = y + i * ROW_H, c = BLACK;
+		if (i == bt_sel) {
+			gfx_fill(fb, SCREEN_STRIDE, SCREEN_H, 0, ry, SCREEN_W, ROW_H, BLACK);
+			c = WHITE;
+		}
+		txt(8, ry + 15, FONT_SMALLL, d[i].paired ? "paired" : "new", c);
+		txt_fit(60, ry + 15, FONT_TEXTL, d[i].name, SCREEN_W - 68, c);
+	}
+	gfx_hline(fb, SCREEN_STRIDE, SCREEN_H, 0, SCREEN_H - 34, SCREEN_W, BLACK);
+	txt(4, SCREEN_H - 20, FONT_SMALLL, "S search  Enter connect  D disconnect  X forget", BLACK);
+	txt(4, SCREEN_H - 5, FONT_SMALLL, "o radio on/off  +/- volume  Esc back (music plays on)", BLACK);
+}
+
+static void key_bt(int code)
+{
+	bt_dev_t *d = bt_d;
+	int n = bt_list(d, (int)ZW_COUNT(bt_d)), st = bt_state();
+	switch (code) {
+	case KC_ESC: case KC_BS: case 'B': bt_screen = 0; break;
+	case KC_UP: if (bt_sel > 0) bt_sel--; break;
+	case KC_DOWN: if (bt_sel < n - 1 && bt_sel < 7) bt_sel++; break;
+	case 's': case 'S':
+		if (st == BT_OFF)
+			bt_start(NULL, 0);	/* it searches once it is up: press S again */
+		else
+			bt_scan();
+		break;
+	case KC_ENTER:
+		if (!n || bt_sel >= n)
+			break;
+		if (st == BT_OFF)
+			bt_start(d[bt_sel].addr, 0);
+		else if (st == BT_STREAMING || st == BT_CONNECTING)
+			strcpy(status, "Disconnect first (D)");
+		else
+			bt_connect(d[bt_sel].addr);
+		break;
+	case 'd': case 'D':
+		bt_disconnect();
+		bt_auto = 0;
+		settings_touch();
+		break;
+	case 'x': case 'X':
+		if (n && bt_sel < n && d[bt_sel].paired) {
+			if (st == BT_STREAMING || st == BT_CONNECTING)
+				bt_disconnect();
+			bt_forget(d[bt_sel].addr);
+		}
+		break;
+	case 'o':
+		if (st == BT_OFF) {
+			bt_start(NULL, 0);
+		} else {
+			bt_stop();
+			bt_auto = 0;
+			settings_touch();
+		}
+		break;
+	}
+}
+
+/* Starting Bluetooth is new and untested on many boards: each step is
+ * shown, and kept in two watchdog scratch registers (the loader uses
+ * 0 and 1, the boot ROM 4 to 7) with the watchdog on, so a hang while
+ * starting restarts simimod, which then says where it stopped and does
+ * not try again by itself. */
+#define BT_WD_MAGIC 0x5b7e57a7u
+static int bt_wd;	/* the watchdog is on for the start */
+
+static void bt_wd_off(void);
+static void bt_step_shown(int n, const char *what)
+{
+	if (!n) {
+		bt_wd_off();
+		return;
+	}
+	watchdog_hw->scratch[2] = BT_WD_MAGIC;
+	watchdog_hw->scratch[3] = (uint32_t)n;
+	if (n >= 100) {		/* a part of a step: kept, not shown */
+		if (bt_wd)
+			watchdog_update();
+		return;
+	}
+	if (!bt_wd) {
+		watchdog_enable(8000, true);
+		bt_wd = 1;
+	} else {
+		watchdog_update();
+	}
+	snprintf(status, sizeof(status), "Bluetooth %d: %s", n, what);
+	draw();
+}
+
+static void bt_wd_off(void)
+{
+	if (!bt_wd)
+		return;
+	watchdog_disable();
+	watchdog_hw->scratch[2] = 0;
+	bt_wd = 0;
+}
+
+/* main loop: follow the connection */
+static int bt_watch(void)
+{
+	int st = bt_state(), changed = st != bt_was;
+	bt_service();
+	if (bt_wd) {
+		if (st == BT_STARTING) {
+			watchdog_update();	/* the main loop runs: not hung */
+		} else {
+			bt_wd_off();
+			if (!strncmp(status, "Bluetooth ", 10))
+				status[0] = 0;
+		}
+	}
+	if (changed && st == BT_STREAMING && !bt_auto) {
+		bt_auto = 1;	/* reconnect at the next start */
+		settings_touch();
+	}
+	if (bt_dropped() && playing >= 0 && !paused) {
+		pause_toggle();	/* not out of the speaker all of a sudden */
+		strcpy(status, "Bluetooth lost: paused (Shift+B)");
+		changed = 1;
+	}
+	bt_was = st;
+	return changed;
+}
+#endif
 
 static void loader_menu(void)
 {
@@ -2005,7 +2298,8 @@ static void psram_test(void)
 			 (unsigned long)(((uintptr_t)&__flash_binary_end - XIP_BASE) / 1024),
 			 (unsigned long)(flashslot_max(FLASH_MODULE) / 1024));
 		pt_add(s);
-		snprintf(s, sizeof(s), "       SoundFont area %lu KB", (unsigned long)(flashslot_max(FLASH_FONT) / 1024));
+		snprintf(s, sizeof(s), "       SoundFont area %lu KB;  core 0 stack never used: %lu bytes",
+			 (unsigned long)(flashslot_max(FLASH_FONT) / 1024), (unsigned long)stack_unused());
 		pt_add(s);
 		if (was_ps)
 			snprintf(s, sizeof(s), "PSRAM: %s at boot; the XM/IT: %lu KB there, %lu KB in RAM", psram_state(),
@@ -2241,7 +2535,16 @@ static void key(int code)
 	case 'R': restart(); return;			/* Shift+R */
 	case 'O': power_off(); return;			/* Shift+O */
 	case 'F': ftp_mode(); ctrl_down = 0; return;	/* Shift+F */
+#if SIMIMOD_BT
+	case 'B': if (!bt_screen) { bt_screen = 1; return; } break;	/* Shift+B */
+#endif
 	}
+#if SIMIMOD_BT
+	if (bt_screen) {
+		key_bt(code);
+		return;
+	}
+#endif
 	if (screen == S_PLAY) {
 		key_play(code);
 		return;
@@ -2302,6 +2605,7 @@ int main(void)
 {
 	uint32_t last_draw = 0;
 
+	stack_paint();
 	lcd_init();
 	kbd_init();
 	audio_init(RATE);
@@ -2323,6 +2627,26 @@ int main(void)
 	battery = kbd_battery();
 	last_battery_ms = now_ms();
 	last_key_ms = now_ms();
+#if SIMIMOD_BT
+	bt_progress = bt_step_shown;
+	present_poll = bt_poll_streaming;	/* the sound keeps going while the screen is sent */
+	if (watchdog_hw->scratch[2] == BT_WD_MAGIC) {
+		static const char *const steps[] = { "", "reading the keys", "radio chip driver", "", "BTstack set-up",
+						     "Bluetooth firmware", "waiting for the chip" };
+		uint32_t k = watchdog_hw->scratch[3];
+		watchdog_hw->scratch[2] = 0;
+		if (k >= 100)
+			snprintf(status, sizeof(status), "Bluetooth hung last time at step %lu.%lu; not started",
+				 (unsigned long)(k / 100), (unsigned long)(k % 100));
+		else
+			snprintf(status, sizeof(status), "Bluetooth hung last time at step %lu (%s); not started",
+				 (unsigned long)k, k < ZW_COUNT(steps) ? steps[k] : "?");
+		bt_auto = 0;
+		settings_touch();
+	} else if (bt_auto && card_ok) {
+		bt_start(NULL, 1);	/* the headphones used last time */
+	}
+#endif
 	draw();
 
 	for (;;) {
@@ -2437,6 +2761,12 @@ int main(void)
 				dirty = 1;
 			}
 		}
+#if SIMIMOD_BT
+		if (bt_watch())
+			dirty = 1;
+		if (bt_screen && t - last_draw >= 250)
+			dirty = 1;
+#endif
 		/* settings: saved 3 s after the last change */
 		if (settings_changed && (int32_t)(t - settings_changed) >= 3000 && card_ok)
 			settings_save();
@@ -2447,6 +2777,10 @@ int main(void)
 			draw();
 			last_draw = t;
 		}
-		sleep_ms(playing >= 0 && play_type == T_STR ? 2 : 10);
+		sleep_ms((playing >= 0 && play_type == T_STR)
+#if SIMIMOD_BT
+			 || bt_state() != BT_OFF	/* BTstack runs from here: often */
+#endif
+			 ? 2 : 10);
 	}
 }

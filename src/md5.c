@@ -3,7 +3,7 @@
  * Licence: 0BSD (see COPYING).
  */
 #include <string.h>
-#include "md5.h"
+#include "sm_md5.h"
 
 static const uint32_t K[64] = {
 	0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,

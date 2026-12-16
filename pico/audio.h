@@ -48,4 +48,10 @@ void audio_release(void);
 /* percent of core 1's time spent in the source, last buffer */
 int audio_load(void);
 
+/* another output (Bluetooth): called on core 1 with every buffer, after
+ * the volume, at audio_rate(); the speaker stays at the mid level while
+ * one is set.  NULL: back to the speaker.  Safe from core 0. */
+typedef void (*audio_tap_t)(const int16_t *lr, int frames, uint32_t rate);
+void audio_set_tap(audio_tap_t fn);
+
 #endif

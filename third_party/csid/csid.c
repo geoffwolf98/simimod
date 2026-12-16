@@ -8,7 +8,9 @@
 // RP2350 has a single precision FPU); the combined waveform tables are
 // made at build time (csid_wf.h, in flash); the filter's cutoff curves
 // are looked up in tables made at start instead of exp() per sample; a
-// few functions to read the tune's details.
+// few functions to read the tune's details; init may run 4 million
+// instructions; the subtune count is set; any jump into the KERNAL
+// ($E000+, e.g. $EA7E as well as $EA31/$EA81) ends a frame.
 
 #include <stdlib.h>
 #include <math.h>
@@ -213,7 +215,7 @@ void play(void* userdata, Uint8 *stream, int len ) //called by SDL at samplerate
   framecnt--; if (framecnt<=0) { framecnt=frame_sampleperiod; finished=0; PC=playaddr; SP=0xFF; } // printf("%d  %f\n",framecnt,playtime); }
   if (finished==0) { 
    while (CPUtime<=clock_ratio) { 
-    pPC=PC; if (CPU()>=0xFE || ( (memory[1]&3)>1 && pPC<0xE000 && (PC==0xEA31 || PC==0xEA81) ) ) {finished=1;break;} else CPUtime+=cycles; //RTS,RTI and IRQ player ROM return handling
+    pPC=PC; if (CPU()>=0xFE || ( (memory[1]&3)>1 && pPC<0xE000 && PC>=0xE000 ) /* simimod: any jump into the KERNAL (e.g. $EA31, $EA7E, $EA81) ends the frame */ ) {finished=1;break;} else CPUtime+=cycles; //RTS,RTI and IRQ player ROM return handling
     if ( (addr==0xDC05 || addr==0xDC04) && (memory[1]&3) && timermode[subtune] ) {
      frame_sampleperiod = (memory[0xDC04] + memory[0xDC05]*256) / clock_ratio;  //dynamic CIA-setting (Galway/Rubicon workaround)
      if (!dynCIA) {dynCIA=1; printf("( Dynamic CIA settings. New frame-sampleperiod: %.0f samples  (%.1fX speed) )\n", round(frame_sampleperiod), samplerate/PAL_FRAMERATE/frame_sampleperiod);}
